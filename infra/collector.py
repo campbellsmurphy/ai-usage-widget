@@ -42,6 +42,7 @@ CURRENCY = CFG.get("currency", "USD")
 ACTIVITY_RULES = CFG.get("activity_rules", [])
 NTFY_URL = CFG.get("ntfy_url")
 AGG_WATCH = os.path.join(STATE_DIR, "aggregator-watch.json")
+UNPRICED_SEEN = os.path.join(STATE_DIR, "unpriced-seen.json")
 AGG_ALERT_H = 2      # the aggregator watches the collector the same way, so match its threshold
 AGG_GAP = 2700       # a longer gap between runs is the M5 asleep, not a continuous outage
 CREDS = os.path.expanduser("~/.claude/.credentials.json")
@@ -346,9 +347,8 @@ PRICING = {
     "gemini-3.6-flash":  (0.75, 3.75),
     "gemini-3.1-pro":    (2.0, 12.0),
     # Claude rows verified 2026-11-08 at platform.claude.com/docs/en/about-claude/pricing.
-    # The x-5 generation is listed explicitly: the rsplit fallback would otherwise
-    # resolve e.g. claude-opus-5-5 to claude-opus-5 and bill it at the older,
-    # higher rate.
+    # Every version needs its own row: _lookup will not lend claude-opus-5's row to
+    # claude-opus-5-5.
     # Fable 5.2 verified 2026-11-29 at the same page: 8/40, cache hits 0.20.
     "claude-fable-5-2":  (8.0, 40.0),
     "claude-fable-5-1":  (10.0, 50.0),
@@ -412,15 +412,27 @@ def fx_rate():
             return None, None, False
 
 
+def _lookup(table, model):
+    """A model's own row, else its base model's when the last segment is a snapshot date
+    or a variant tag (-20251001, -thinking, -high). A short numeric last segment is a
+    version, and a new version has its own prices: lending claude-fable-5's row to
+    claude-fable-5-2 overcharged it 2.4x, the third release mispriced that way. Such a
+    model stays unpriced, and _watch_unpriced says so, until it has a row."""
+    if model in table:
+        return table[model]
+    base, _, tail = model.rpartition("-")
+    if tail.isdigit() and len(tail) != 8:
+        return None
+    return table.get(base)
+
+
 def _usd_parts(model, c):
     """USD at list rates for one model's token counter, split by type. None if unpriced."""
-    base = PRICING.get(model) or PRICING.get(model.rsplit("-", 1)[0])
+    base = _lookup(PRICING, model)
     if not base:
         return None
     inp, outp = base
-    read_mult = (CACHE_READ_MULT_OVERRIDE.get(model)
-                 or CACHE_READ_MULT_OVERRIDE.get(model.rsplit("-", 1)[0])
-                 or CACHE_READ_MULT)
+    read_mult = _lookup(CACHE_READ_MULT_OVERRIDE, model) or CACHE_READ_MULT
     return {
         "input": c["input_tokens"] / 1e6 * inp,
         "output": c["output_tokens"] / 1e6 * outp,
@@ -1330,6 +1342,31 @@ def _watch_aggregator(error):
         pass
 
 
+def _watch_unpriced(payload):
+    """One push per model that turns up with no price row. Its tokens are left out of
+    every cost figure, and a missing number reads as nothing spent. The first run records
+    what is already unpriced without alerting."""
+    names = sorted({m for key in ("tokens", "codex_tokens", "agy_tokens")
+                    for m in ((payload.get(key) or {}).get("cost") or {}).get("unpriced") or []
+                    if not m.startswith("<")})
+    try:
+        seen = json.load(open(UNPRICED_SEEN))
+    except Exception:
+        seen = None
+    if seen is None:
+        seen = names
+    else:
+        for m in names:
+            if m not in seen and _ntfy("AI usage: no price for " + m,
+                                       "%s has no row in the collector's PRICING table, so its "
+                                       "tokens are left out of the cost and weekly split." % m):
+                seen.append(m)
+    try:
+        json.dump(seen, open(UNPRICED_SEEN, "w"))
+    except Exception:
+        pass
+
+
 def main():
     fetchers = {"claude": fetch_claude, "antigravity": fetch_antigravity,
                 "codex": fetch_codex, "tokens": fetch_tokens,
@@ -1337,6 +1374,7 @@ def main():
                 "agy_tokens": fetch_agy_tokens, "muse": fetch_muse}
     payload = {name: fetchers[name]() for name in PROVIDERS if name in fetchers}
     payload["at"] = int(time.time())
+    _watch_unpriced(payload)
     # 2026-09-15: local copy of the Claude plan percentages (no credentials) for the family-tree
     # loop's weekly budget gate (~/.claude/scripts/ftr-claude-budget.sh).
     c = payload.get("claude") or {}

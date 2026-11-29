@@ -82,6 +82,66 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(result["by_type"]["input"], 4.0)
         self.assertEqual(result["by_type"]["cache_read"], 0.2)
 
+    @patch.object(collector, "fx_rate", return_value=(1.0, None, False))
+    def test_a_new_version_does_not_borrow_its_predecessors_row(self, _fx_rate):
+        counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
+                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        models = ["claude-fable-5-3", "claude-opus-5-6", "claude-sonnet-5-5-1"]
+        with redirect_stderr(io.StringIO()) as stderr:
+            result = collector.price({model: counts for model in models})
+        self.assertEqual(result["unpriced"], models)
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(stderr.getvalue().count("WARNING: Unpriced model"), 3)
+
+    @patch.object(collector, "fx_rate", return_value=(1.0, None, False))
+    def test_variant_tags_and_dates_still_inherit(self, _fx_rate):
+        counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
+                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        for model, expected in (("claude-opus-4-6-thinking", 30.0),
+                                ("gemini-3.8-flash-high", 4.5),
+                                ("claude-haiku-4-5-20251001", 6.0)):
+            with self.subTest(model=model), redirect_stderr(io.StringIO()) as stderr:
+                result = collector.price({model: counts})
+                self.assertEqual(result["total"], expected)
+                self.assertEqual(result["unpriced"], [])
+                self.assertEqual(stderr.getvalue(), "")
+
+
+class UnpricedWatchTests(unittest.TestCase):
+    def run_watch(self, state, *runs, sends=True):
+        sent = []
+        def fake_ntfy(title, msg):
+            sent.append(title)
+            return sends
+        with patch.object(collector, "UNPRICED_SEEN", state), \
+             patch.object(collector, "_ntfy", fake_ntfy):
+            for unpriced in runs:
+                collector._watch_unpriced({"tokens": {"cost": {"unpriced": unpriced}}})
+        return sent
+
+    def test_first_run_is_silent_then_each_new_model_alerts_once(self):
+        with TemporaryDirectory() as d:
+            sent = self.run_watch(str(Path(d, "seen.json")),
+                                  ["<synthetic>", "old-gap"],
+                                  ["<synthetic>", "old-gap", "claude-opus-5-6"],
+                                  ["<synthetic>", "old-gap", "claude-opus-5-6"])
+        self.assertEqual(sent, ["AI usage: no price for claude-opus-5-6"])
+
+    def test_a_failed_send_is_retried(self):
+        with TemporaryDirectory() as d:
+            state = str(Path(d, "seen.json"))
+            self.run_watch(state, [])
+            first = self.run_watch(state, ["claude-opus-5-6"], sends=False)
+            second = self.run_watch(state, ["claude-opus-5-6"])
+        self.assertEqual((len(first), len(second)), (1, 1))
+
+    def test_a_payload_without_costs_is_fine(self):
+        with TemporaryDirectory() as d:
+            self.assertEqual(self.run_watch(str(Path(d, "seen.json")), []), [])
+            with patch.object(collector, "UNPRICED_SEEN", str(Path(d, "seen.json"))), \
+                 patch.object(collector, "_ntfy", lambda *a: True):
+                collector._watch_unpriced({"tokens": {"error": "no_sessions"}, "claude": None})
+
 
 if __name__ == "__main__":
     unittest.main()
