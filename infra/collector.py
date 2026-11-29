@@ -26,7 +26,7 @@ Config lives in ~/.ai-usage-collector/config.json:
 Leave a provider out of the list and its key is never pushed, so the phone shows no
 row for it rather than an error.
 """
-import glob, json, os, re, ssl, subprocess, sys, time, urllib.request, urllib.error
+import datetime, glob, json, os, re, ssl, subprocess, sys, time, urllib.request, urllib.error
 
 STATE_DIR = os.path.expanduser("~/.ai-usage-collector")
 os.makedirs(STATE_DIR, exist_ok=True)
@@ -39,6 +39,7 @@ TOKEN = CFG.get("token", "REPLACE_ME")
 PROVIDERS = CFG.get("providers", ["claude", "antigravity", "codex", "tokens", "codex_tokens",
                                   "grok_tokens", "agy_tokens"])
 CURRENCY = CFG.get("currency", "USD")
+ACTIVITY_RULES = CFG.get("activity_rules", [])
 NTFY_URL = CFG.get("ntfy_url")
 AGG_WATCH = os.path.join(STATE_DIR, "aggregator-watch.json")
 AGG_ALERT_H = 2      # the aggregator watches the collector the same way, so match its threshold
@@ -408,29 +409,36 @@ def fx_rate():
             return None, None, False
 
 
+def _usd_parts(model, c):
+    """USD at list rates for one model's token counter, split by type. None if unpriced."""
+    base = PRICING.get(model) or PRICING.get(model.rsplit("-", 1)[0])
+    if not base:
+        return None
+    inp, outp = base
+    read_mult = (CACHE_READ_MULT_OVERRIDE.get(model)
+                 or CACHE_READ_MULT_OVERRIDE.get(model.rsplit("-", 1)[0])
+                 or CACHE_READ_MULT)
+    return {
+        "input": c["input_tokens"] / 1e6 * inp,
+        "output": c["output_tokens"] / 1e6 * outp,
+        "cache_write": c["cache_creation_input_tokens"] / 1e6 * inp * CACHE_WRITE_MULT,
+        "cache_read": c["cache_read_input_tokens"] / 1e6 * inp * read_mult,
+    }
+
+
 def price(bymodel):
     """What this usage would have cost at list API rates, had it not been on a plan."""
     per_type = {"input": 0.0, "output": 0.0, "cache_write": 0.0, "cache_read": 0.0}
     rows, unpriced = [], []
     for model, c in bymodel.items():
-        base = PRICING.get(model) or PRICING.get(model.rsplit("-", 1)[0])
-        if not base:
+        parts = _usd_parts(model, c)
+        if not parts:
             unpriced.append(model)
             print("WARNING: Unpriced model %s (%d tokens)" % (model, sum(
                 c.get(k, 0) for k in ("input_tokens", "output_tokens",
                                      "cache_creation_input_tokens", "cache_read_input_tokens"))),
                   file=sys.stderr)
             continue
-        inp, outp = base
-        read_mult = (CACHE_READ_MULT_OVERRIDE.get(model)
-                     or CACHE_READ_MULT_OVERRIDE.get(model.rsplit("-", 1)[0])
-                     or CACHE_READ_MULT)
-        parts = {
-            "input": c["input_tokens"] / 1e6 * inp,
-            "output": c["output_tokens"] / 1e6 * outp,
-            "cache_write": c["cache_creation_input_tokens"] / 1e6 * inp * CACHE_WRITE_MULT,
-            "cache_read": c["cache_read_input_tokens"] / 1e6 * inp * read_mult,
-        }
         for k, v in parts.items():
             per_type[k] += v
         rows.append({"model": model,
@@ -629,6 +637,93 @@ TOKEN_DAYS = 60
 PROJECTS = os.path.expanduser("~/.claude/projects")
 
 
+def _week_start(now=None):
+    """Start of the current weekly plan window as a transcript-comparable UTC string,
+    from the reset time the last Claude reading recorded. None without a reading."""
+    try:
+        c = json.load(open(os.path.join(STATE_DIR, "claude.json")))
+        reset = datetime.datetime.fromisoformat(c["limits"]["weekly_all"]["resets_at"])
+    except Exception:
+        return None
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    # A reset already in the past is a reading from the old window: the new one began there.
+    start = reset if reset <= now else reset - datetime.timedelta(days=7)
+    return start.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _note_session(line, info):
+    """Keep a session's title and opening prompt, the two things that say what it was for."""
+    try:
+        d = json.loads(line)
+    except Exception:
+        return False
+    sid = d.get("sessionId")
+    if not sid:
+        return False
+    if d.get("type") == "custom-title":
+        info.setdefault(sid, {})["title"] = d.get("customTitle")
+        return False
+    if d.get("type") != "user" or d.get("isSidechain"):
+        return False
+    text = (d.get("message") or {}).get("content")
+    if isinstance(text, list):
+        text = " ".join(b.get("text", "") for b in text
+                        if isinstance(b, dict) and b.get("type") == "text")
+    text = (text or "").strip() if isinstance(text, str) else ""
+    # Harness-injected openers say nothing about the work, a slash command does.
+    if not text or (text.startswith("<") and "<command-name>" not in text):
+        return False
+    info.setdefault(sid, {}).setdefault("prompt", text[:300])
+    return True
+
+
+def _session_kind(prompt, label):
+    """What a session was for. The working directory alone hides most of it: scheduled
+    and chained runs all start from the home directory. config.json may name activities
+    with "activity_rules": [[regex, name], ...], tried against the directory label and
+    the opening prompt."""
+    prompt = prompt or ""
+    for pattern, name in ACTIVITY_RULES:
+        if re.search(pattern, label + "\n" + prompt, re.I):
+            return name
+    m = (re.search(r"<command-name>/([\w:-]+)", prompt)
+         or re.match(r"Base directory for this skill: \S*/skills/([\w-]+)", prompt)
+         or re.match(r"(?:Run )?/([a-z][\w:-]+)", prompt))
+    return "skill: " + m.group(1) if m else label
+
+
+def _week_split(week, info, start):
+    """Share of this week's list-rate cost per model, per activity and for the largest
+    sessions. `week` maps (session id, model) -> token counter; `info` maps session id
+    -> {label, title, prompt}. Shares, not dollars: the plan's own weighting is not
+    published, so list price is the proxy."""
+    by_model, by_kind, by_sess = {}, {}, {}
+    for (sid, model), c in week.items():
+        parts = _usd_parts(model, c)
+        if not parts:
+            continue
+        usd = sum(parts.values())
+        i = info.get(sid) or {}
+        kind = _session_kind(i.get("prompt"), i.get("label") or "unknown")
+        by_model[model] = by_model.get(model, 0.0) + usd
+        by_kind[kind] = by_kind.get(kind, 0.0) + usd
+        by_sess[sid] = by_sess.get(sid, 0.0) + usd
+    total = sum(by_model.values())
+    out = {"start": start + "Z", "by_model": [], "by_activity": [], "sessions": []}
+    if not total:
+        return out
+    top = lambda d, n: sorted(d.items(), key=lambda kv: -kv[1])[:n]
+    out["by_model"] = [{"name": k, "share": round(v / total, 4)} for k, v in top(by_model, 8)]
+    out["by_activity"] = [{"name": k, "share": round(v / total, 4)} for k, v in top(by_kind, 10)]
+    for sid, v in top(by_sess, 8):
+        i = info.get(sid) or {}
+        kind = _session_kind(i.get("prompt"), i.get("label") or "unknown")
+        out["sessions"].append({"id": sid[:8], "share": round(v / total, 4), "activity": kind,
+                                "name": i.get("title") or (
+                                    kind if kind != i.get("label") else (i.get("prompt") or kind)[:60])})
+    return out
+
+
 def fetch_tokens():
     """Lifetime + daily Claude Code token usage, read from local session logs.
 
@@ -655,6 +750,10 @@ def fetch_tokens():
     keys = ("input_tokens", "output_tokens",
             "cache_creation_input_tokens", "cache_read_input_tokens")
     byproj = collections.Counter()
+    wk_start = _week_start()
+    wk_epoch = wk_start and datetime.datetime.fromisoformat(wk_start + "+00:00").timestamp()
+    week = collections.defaultdict(collections.Counter)      # (session id, model) -> tokens
+    info = {}                                                # session id -> label, title, prompt
 
     for root, _dirs, files in os.walk(PROJECTS):
         rel = os.path.relpath(root, PROJECTS).split(os.sep)[0]
@@ -662,9 +761,17 @@ def fetch_tokens():
         for fn in files:
             if not fn.endswith(".jsonl"):
                 continue
+            path = os.path.join(root, fn)
             try:
-                for line in open(os.path.join(root, fn), "r", errors="replace"):
+                # Only this week's main transcripts are read for what the session was for.
+                recent = bool(wk_epoch) and os.path.getmtime(path) >= wk_epoch
+                want_prompt = recent and "subagents" not in root
+                for line in open(path, "r", errors="replace"):
                     if '"usage"' not in line:
+                        if recent and '"custom-title"' in line:
+                            _note_session(line, info)
+                        elif want_prompt and '"type":"user"' in line:
+                            want_prompt = not _note_session(line, info)
                         continue
                     try:
                         d = json.loads(line)
@@ -697,6 +804,11 @@ def fetch_tokens():
                         models[m["model"]] += 1
                         for k in keys:
                             bymodel[m["model"]][k] += u.get(k, 0) or 0
+                        if wk_start and (d.get("timestamp") or "") >= wk_start:
+                            sid = d.get("sessionId") or fn[:-6]
+                            info.setdefault(sid, {}).setdefault("label", label)
+                            for k in keys:
+                                week[(sid, m["model"])][k] += u.get(k, 0) or 0
                     msgs += 1
             except Exception:
                 pass
@@ -718,6 +830,7 @@ def fetch_tokens():
         "models": dict(models.most_common(8)),
         "cost": price(bymodel),
         "by_project": _top_projects(byproj),
+        "week": _week_split(week, info, wk_start) if wk_start else None,
         "days": [{"d": d,
                   "billed": (byday[d]["input_tokens"] + byday[d]["output_tokens"]
                              + byday[d]["cache_creation_input_tokens"]),

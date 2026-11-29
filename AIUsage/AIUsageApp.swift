@@ -159,6 +159,24 @@ struct ContentView: View {
                                 .foregroundStyle(UsageStyle.faint)
                         }
                     }
+                    if let w = store.payload?.tokens?.week, !(w.byModel ?? []).isEmpty {
+                        NavigationLink {
+                            WeekSpendView(week: w, percent: limits.weeklyAll?.percent)
+                        } label: {
+                            HStack {
+                                Text("Where this week went")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(UsageStyle.label)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(UsageStyle.faint)
+                            }
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if let s = limits.session {
                         limitRow(Meter(name: "5-hour session", color: UsageStyle.claude, percent: s.percent,
                                        resets: s.resetsDate, length: Meter.fiveHours), quiet: false)
@@ -721,24 +739,130 @@ struct TokenHistoryView: View {
         }
     }
 
-    /// "claude-haiku-4-5-20251001" -> "Haiku 4.5". Version parts are hyphenated
-    /// upstream, and a trailing build date is noise. Other vendors' ids are left alone.
-    private func prettyModel(_ id: String) -> String {
-        guard id.hasPrefix("claude-") else { return id }
-        let parts = id.split(separator: "-")
-            .map(String.init)
-            .filter { $0 != "claude" && !($0.count == 8 && $0.allSatisfy(\.isNumber)) }
-        guard let name = parts.first else { return id }
-        let version = parts.dropFirst().joined(separator: ".")
-        let title = name.prefix(1).uppercased() + name.dropFirst()
-        return version.isEmpty ? title : "\(title) \(version)"
-    }
-
     @ViewBuilder private var caveatView: some View {
         if !caveat.isEmpty {
             Text(caveat)
                 .font(.caption2)
                 .foregroundStyle(UsageStyle.faint)
+        }
+    }
+}
+
+/// "claude-haiku-4-5-20251001" -> "Haiku 4.5". Version parts are hyphenated
+/// upstream, and a trailing build date is noise. Other vendors' ids are left alone.
+private func prettyModel(_ id: String) -> String {
+    guard id.hasPrefix("claude-") else { return id }
+    let parts = id.split(separator: "-")
+        .map(String.init)
+        .filter { $0 != "claude" && !($0.count == 8 && $0.allSatisfy(\.isNumber)) }
+    guard let name = parts.first else { return id }
+    let version = parts.dropFirst().joined(separator: ".")
+    let title = name.prefix(1).uppercased() + name.dropFirst()
+    return version.isEmpty ? title : "\(title) \(version)"
+}
+
+/// Where the current weekly window's Claude Code spend went: by model, by what each
+/// session was for, and the largest sessions. Each row is a share of list-rate cost,
+/// scaled against the plan's weekly figure for a rough share of the limit.
+struct WeekSpendView: View {
+    let week: TokenUsage.Week
+    let percent: Double?
+
+    private struct Row: Identifiable {
+        let id: String
+        let name: String
+        let note: String?
+        let share: Double
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header
+                section("BY MODEL", UsageStyle.claude, (week.byModel ?? []).map {
+                    Row(id: $0.name, name: prettyModel($0.name), note: nil, share: $0.share)
+                })
+                section("BY ACTIVITY", UsageStyle.gemini, (week.byActivity ?? []).map {
+                    Row(id: $0.name, name: $0.name, note: nil, share: $0.share)
+                })
+                section("LARGEST SESSIONS", UsageStyle.codex, (week.sessions ?? []).map {
+                    Row(id: $0.id, name: $0.name, note: $0.activity == $0.name ? nil : $0.activity,
+                        share: $0.share)
+                })
+                Text("Shares of Claude Code spend on the collector machine since the weekly "
+                     + "window opened, valued at list API rates. Claude does not publish how the "
+                     + "limit is weighted, so each \"of the week\" figure is an estimate. "
+                     + "claude.ai chat and other machines are not counted.")
+                    .font(.caption2)
+                    .foregroundStyle(UsageStyle.faint)
+            }
+            .padding(20)
+        }
+        .background(UsageStyle.background)
+        .navigationTitle("This week")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(UsageStyle.percentText(percent))
+                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .foregroundStyle(UsageStyle.color(for: percent))
+                    .monospacedDigit()
+                Text("of the week used")
+                    .font(.subheadline)
+                    .foregroundStyle(UsageStyle.label)
+            }
+            if let start = week.start.flatMap(UsageDate.parse) {
+                Text("since " + start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)
+                                                    .hour().minute()))
+                    .font(.caption)
+                    .foregroundStyle(UsageStyle.faint)
+            }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ color: Color, _ all: [Row]) -> some View {
+        let rows = all.filter { $0.share >= 0.001 }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title)
+                    .font(.caption.weight(.heavy))
+                    .foregroundStyle(UsageStyle.gemini)
+                ForEach(rows) { r in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(r.name)
+                                    .font(.subheadline)
+                                    .foregroundStyle(UsageStyle.label)
+                                    .lineLimit(1)
+                                if let note = r.note {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundStyle(UsageStyle.faint)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if let p = percent {
+                                Text(String(format: "%.1f of %.0f%%", r.share * p, p))
+                                    .font(.caption)
+                                    .foregroundStyle(UsageStyle.faint)
+                                    .monospacedDigit()
+                            }
+                            Text("\(Int((r.share * 100).rounded()))%")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(UsageStyle.claude)
+                                .monospacedDigit()
+                                .frame(minWidth: 40, alignment: .trailing)
+                        }
+                        ProgressView(value: min(max(r.share, 0), 1))
+                            .tint(color)
+                    }
+                }
+            }
         }
     }
 }

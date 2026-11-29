@@ -329,7 +329,36 @@ struct TokenUsage: Decodable {
     var days: [Day]?
     var cost: Cost?
     var byProject: [ProjectRow]?
+    var week: Week?
     var error: String?
+
+    /// The current weekly plan window, split by share of list-rate cost. Shares rather
+    /// than tokens, because a cache read and an Opus output token are not worth the same.
+    struct Week: Decodable {
+        var start: String?
+        var byModel: [Share]?
+        var byActivity: [Share]?
+        var sessions: [Session]?
+
+        struct Share: Decodable, Identifiable {
+            var name: String
+            var share: Double
+            var id: String { name }
+        }
+
+        struct Session: Decodable, Identifiable {
+            var id: String
+            var name: String
+            var share: Double
+            var activity: String?
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case start, sessions
+            case byModel = "by_model"
+            case byActivity = "by_activity"
+        }
+    }
 
     /// Billed tokens by the working directory the session ran from. A proxy for
     /// activity: fleet and project work separate cleanly, interactive sessions started
@@ -372,7 +401,7 @@ struct TokenUsage: Decodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case ok, messages, billed, input, output, models, days, cost, error
+        case ok, messages, billed, input, output, models, days, cost, error, week
         case byProject = "by_project"
         case apiMessages = "api_messages"
         case cacheRead = "cache_read"
