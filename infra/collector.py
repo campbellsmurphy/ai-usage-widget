@@ -716,11 +716,15 @@ def _week_split(week, info, start):
     """Share of this week's list-rate cost per model, per activity and for the largest
     sessions. `week` maps (session id, model) -> token counter; `info` maps session id
     -> {label, title, prompt}. Shares, not dollars: the plan's own weighting is not
-    published, so list price is the proxy."""
-    by_model, by_kind, by_sess = {}, {}, {}
+    published, so list price is the proxy. A model with no price row cannot have a share,
+    so it is listed under `unpriced` with its billed tokens instead of vanishing."""
+    by_model, by_kind, by_sess, unpriced = {}, {}, {}, {}
     for (sid, model), c in week.items():
         parts = _usd_parts(model, c)
         if not parts:
+            if not model.startswith("<"):
+                unpriced[model] = unpriced.get(model, 0) + (
+                    c["input_tokens"] + c["output_tokens"] + c["cache_creation_input_tokens"])
             continue
         usd = sum(parts.values())
         i = info.get(sid) or {}
@@ -729,10 +733,11 @@ def _week_split(week, info, start):
         by_kind[kind] = by_kind.get(kind, 0.0) + usd
         by_sess[sid] = by_sess.get(sid, 0.0) + usd
     total = sum(by_model.values())
-    out = {"start": start + "Z", "by_model": [], "by_activity": [], "sessions": []}
+    top = lambda d, n: sorted(d.items(), key=lambda kv: -kv[1])[:n]
+    out = {"start": start + "Z", "by_model": [], "by_activity": [], "sessions": [],
+           "unpriced": [{"name": k, "tokens": v} for k, v in top(unpriced, 8)]}
     if not total:
         return out
-    top = lambda d, n: sorted(d.items(), key=lambda kv: -kv[1])[:n]
     out["by_model"] = [{"name": k, "share": round(v / total, 4)} for k, v in top(by_model, 8)]
     out["by_activity"] = [{"name": k, "share": round(v / total, 4)} for k, v in top(by_kind, 10)]
     for sid, v in top(by_sess, 8):

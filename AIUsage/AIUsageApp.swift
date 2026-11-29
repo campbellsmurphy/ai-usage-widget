@@ -159,7 +159,8 @@ struct ContentView: View {
                                 .foregroundStyle(UsageStyle.faint)
                         }
                     }
-                    if let w = store.payload?.tokens?.week, !(w.byModel ?? []).isEmpty {
+                    if let w = store.payload?.tokens?.week,
+                       !(w.byModel ?? []).isEmpty || !(w.unpriced ?? []).isEmpty {
                         NavigationLink {
                             WeekSpendView(week: w, percent: limits.weeklyAll?.percent)
                         } label: {
@@ -779,6 +780,7 @@ struct WeekSpendView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 header
+                unpriced
                 section("BY MODEL", UsageStyle.claude, (week.byModel ?? []).map {
                     Row(id: $0.name, name: prettyModel($0.name), note: nil, share: $0.share)
                 })
@@ -820,6 +822,39 @@ struct WeekSpendView: View {
                     .font(.caption)
                     .foregroundStyle(UsageStyle.faint)
             }
+        }
+    }
+
+    /// A model with no price row has no share, so every figure below leaves it out.
+    /// Said first and in the warning colour, because a missing model reads as nothing spent.
+    @ViewBuilder private var unpriced: some View {
+        if let rows = week.unpriced, !rows.isEmpty {
+            let warn = UsageStyle.color(for: 75)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("NOT PRICED, LEFT OUT BELOW")
+                    .font(.caption.weight(.heavy))
+                    .foregroundStyle(warn)
+                ForEach(rows) { r in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(prettyModel(r.name))
+                            .font(.subheadline)
+                            .foregroundStyle(UsageStyle.label)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(UsageStyle.compact(r.tokens) + " tokens")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(warn)
+                            .monospacedDigit()
+                    }
+                }
+                Text("The collector has no price for these, so the shares below add up "
+                     + "without them. Add a row to its PRICING table.")
+                    .font(.caption2)
+                    .foregroundStyle(UsageStyle.faint)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 

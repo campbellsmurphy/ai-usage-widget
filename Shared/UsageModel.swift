@@ -339,6 +339,14 @@ struct TokenUsage: Decodable {
         var byModel: [Share]?
         var byActivity: [Share]?
         var sessions: [Session]?
+        /// Models used this week that have no price row, so no share could be worked out.
+        var unpriced: [Unpriced]?
+
+        struct Unpriced: Decodable, Identifiable {
+            var name: String
+            var tokens: Int
+            var id: String { name }
+        }
 
         struct Share: Decodable, Identifiable {
             var name: String
@@ -354,7 +362,7 @@ struct TokenUsage: Decodable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case start, sessions
+            case start, sessions, unpriced
             case byModel = "by_model"
             case byActivity = "by_activity"
         }

@@ -68,15 +68,26 @@ class WeekSplitTests(unittest.TestCase):
             {"id": "aaaaaaaa", "share": 0.2941, "activity": "home (interactive)",
              "name": "Chat about bikes"}])
 
-    def test_unpriced_models_are_left_out(self):
-        week = {("a", "claude-invented-99"): counts(out=5_000_000),
+    def test_unpriced_models_are_named_not_dropped(self):
+        week = {("a", "claude-invented-99"): counts(inp=1, out=5_000_000, write=10, read=999),
+                ("b", "claude-invented-99"): counts(out=100),
+                ("a", "<synthetic>"): counts(),
                 ("a", "claude-opus-5"): counts(out=1_000_000)}
         got = collector._week_split(week, {"a": {"label": "vault"}}, self.START)
         self.assertEqual(got["by_model"], [{"name": "claude-opus-5", "share": 1.0}])
+        # Billed tokens: cache reads excluded, as everywhere else in the app.
+        self.assertEqual(got["unpriced"], [{"name": "claude-invented-99", "tokens": 5_000_111}])
+
+    def test_a_week_of_only_unpriced_models_still_names_them(self):
+        got = collector._week_split({("a", "claude-opus-5-6"): counts(out=7)},
+                                    {"a": {"label": "vault"}}, self.START)
+        self.assertEqual(got["by_model"], [])
+        self.assertEqual(got["unpriced"], [{"name": "claude-opus-5-6", "tokens": 7}])
 
     def test_an_empty_week_has_no_rows(self):
         got = collector._week_split({}, {}, self.START)
-        self.assertEqual((got["by_model"], got["by_activity"], got["sessions"]), ([], [], []))
+        self.assertEqual((got["by_model"], got["by_activity"], got["sessions"], got["unpriced"]),
+                         ([], [], [], []))
 
 
 class SessionKindTests(unittest.TestCase):
