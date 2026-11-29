@@ -117,6 +117,15 @@ elif near_expiry and gap_h >= min_gap_h:
     reason = "profile expires in %.1fh" % hours_left
 elif floor_due:
     reason = "%.1f days since last attempt" % (gap_h / 24)
+elif src_changed:
+    # Say so: without this the decline read as "profile has N h left", and an edit held
+    # by the gap looked like nothing was waiting.
+    after = datetime.datetime.fromtimestamp(last + min_gap_h * 3600).strftime("%H:%M")
+    print(json.dumps({"go": False, "hours_left": hours_left,
+                      "reason": "edit pending: source changed since last deploy (%s -> %s), held by the "
+                                "%.0fh gap after the last attempt %.1fh ago; deploys after %s"
+                                % (st.get("src_hash"), srchash, min_gap_h, gap_h, after)}))
+    sys.exit(0)
 elif near_expiry:
     print(json.dumps({"go": False, "hours_left": hours_left,
                       "reason": "profile expires in %.1fh but only %.1fh since last attempt (min gap %.0fh)" % (hours_left, gap_h, min_gap_h)}))
