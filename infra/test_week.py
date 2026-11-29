@@ -122,6 +122,11 @@ class NoteSessionTests(unittest.TestCase):
         self.assertEqual(found, [False, False, False, True, True, False, False])
         self.assertEqual(info, {"s1": {"prompt": "Plan the trip", "title": "Trip plan"}})
 
+    def test_a_pasted_image_note_is_not_the_prompt(self):
+        found, info = self.note({"type": "user", "sessionId": "s2", "message": {
+            "content": "[Image: original 2600x1475, displayed at 2568x1456.] What is this?"}})
+        self.assertEqual(info, {"s2": {"prompt": "What is this?"}})
+
     def test_garbage_is_ignored(self):
         info = {}
         self.assertFalse(collector._note_session("{not json", info))

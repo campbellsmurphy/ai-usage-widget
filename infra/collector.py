@@ -670,6 +670,7 @@ def _note_session(line, info):
         text = " ".join(b.get("text", "") for b in text
                         if isinstance(b, dict) and b.get("type") == "text")
     text = (text or "").strip() if isinstance(text, str) else ""
+    text = re.sub(r"^(\[Image[^\]]*\]\s*)+", "", text)       # pasted-image size notes
     # Harness-injected openers say nothing about the work, a slash command does.
     if not text or (text.startswith("<") and "<command-name>" not in text):
         return False
