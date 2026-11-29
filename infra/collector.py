@@ -331,6 +331,9 @@ PRICING = {
     # 1.25x for these too, so the same multipliers apply. gpt-5.5 is the standard rate
     # (its Fast-mode price is listed at exactly double).
     "gpt-6-astra":       (10.0, 50.0),
+    # gpt-6.2-astra verified 2026-11-29 at the same page: 8/40, cached input 0.40,
+    # 30-minute cache write 10.00. Its cached input is 0.05x, hence the override below.
+    "gpt-6.2-astra":     (8.0, 40.0),
     # gpt-6-sol and gpt-6-luna verified 2026-09-28 at the same page.
     "gpt-6-sol":         (2.0, 10.0),
     "gpt-6-luna":        (0.1, 0.5),
@@ -373,6 +376,7 @@ CACHE_READ_MULT = 0.1
 CACHE_READ_MULT_OVERRIDE = {
     "claude-opus-5-5":   0.05,
     "claude-sonnet-5-5": 0.05,
+    "gpt-6.2-astra":     0.05,
     "claude-fable-5-2":  0.025,
     "claude-fable-5-1":  0.025,
     "claude-mythos-5-1": 0.025,
@@ -470,11 +474,11 @@ def price(bymodel):
 
     if CURRENCY == "USD":
         basis = ("list API rates in USD; cache write 1.25x input (5-min TTL), "
-                 "cache read 0.1x (0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1 and 5.2)")
+                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and GPT-6.2 Astra, 0.025x Fable 5.1 and 5.2)")
     else:
         basis = ("list API rates converted at %.4f USD/%s (%s); "
                  "cache write 1.25x input (5-min TTL), cache read 0.1x "
-                 "(0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1 and 5.2)"
+                 "(0.05x Opus/Sonnet 5.5 and GPT-6.2 Astra, 0.025x Fable 5.1 and 5.2)"
                  % (fx, CURRENCY, as_of or "unknown"))
     if stale:
         basis = "STALE RATE - " + basis
