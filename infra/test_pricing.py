@@ -46,7 +46,7 @@ class PricingTests(unittest.TestCase):
         counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
                   "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         for model, expected in (("claude-opus-5-5", 24.0), ("claude-sonnet-5-5", 12.0),
-                                ("claude-haiku-5-5", 0.6)):
+                                ("claude-haiku-5-5", 0.6), ("claude-fable-5-2", 48.0)):
             with self.subTest(model=model), redirect_stderr(io.StringIO()) as stderr:
                 result = collector.price({model: counts})
                 self.assertEqual(result["total"], expected)
@@ -61,6 +61,8 @@ class PricingTests(unittest.TestCase):
         for model, expected in (("claude-opus-5-5", 0.2),      # 0.05x of 4.00
                                 ("claude-sonnet-5-5", 0.1),    # 0.05x of 2.00
                                 ("claude-fable-5-1", 0.25),    # 0.025x of 10.00
+                                ("claude-fable-5-2", 0.2),     # 0.025x of 8.00
+                                ("claude-fable-5", 1.0),       # 0.1x of 10.00
                                 ("claude-opus-5", 0.5),        # 0.1x of 5.00
                                 ("claude-haiku-5-5", 0.01)):   # 0.1x of 0.10
             with self.subTest(model=model):

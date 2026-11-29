@@ -349,6 +349,8 @@ PRICING = {
     # The x-5 generation is listed explicitly: the rsplit fallback would otherwise
     # resolve e.g. claude-opus-5-5 to claude-opus-5 and bill it at the older,
     # higher rate.
+    # Fable 5.2 verified 2026-11-29 at the same page: 8/40, cache hits 0.20.
+    "claude-fable-5-2":  (8.0, 40.0),
     "claude-fable-5-1":  (10.0, 50.0),
     "claude-fable-5":    (10.0, 50.0),
     "claude-opus-5-5":   (4.0, 20.0),
@@ -371,6 +373,7 @@ CACHE_READ_MULT = 0.1
 CACHE_READ_MULT_OVERRIDE = {
     "claude-opus-5-5":   0.05,
     "claude-sonnet-5-5": 0.05,
+    "claude-fable-5-2":  0.025,
     "claude-fable-5-1":  0.025,
     "claude-mythos-5-1": 0.025,
 }
@@ -455,11 +458,11 @@ def price(bymodel):
 
     if CURRENCY == "USD":
         basis = ("list API rates in USD; cache write 1.25x input (5-min TTL), "
-                 "cache read 0.1x (0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1)")
+                 "cache read 0.1x (0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1 and 5.2)")
     else:
         basis = ("list API rates converted at %.4f USD/%s (%s); "
                  "cache write 1.25x input (5-min TTL), cache read 0.1x "
-                 "(0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1)"
+                 "(0.05x Opus/Sonnet 5.5, 0.025x Fable 5.1 and 5.2)"
                  % (fx, CURRENCY, as_of or "unknown"))
     if stale:
         basis = "STALE RATE - " + basis
