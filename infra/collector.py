@@ -493,47 +493,31 @@ def price(bymodel):
             "basis": basis}
 
 
-MUSE_AUTH = os.path.expanduser("~/.config/muse/auth.json")
-MUSE_KEY_URL = "https://api.meta.ai/muse-code/key"
+MUSE_BIN = os.path.expanduser("~/.local/bin/muse")
 MUSE_WEB = "https://dev.meta.ai"
 MUSE_COOKIE = os.path.join(STATE_DIR, "muse-cookie.txt")   # dev.meta.ai session, chmod 600
 MUSE_CACHE = os.path.join(STATE_DIR, "muse.json")
 
 
-def _muse_token():
-    """The Muse CLI's device-code token: inline in auth.json if present, else its Keychain item.
+def _muse_usage():
+    """`muse usage --json`, which costs no quota. Returns (reply, error).
 
-    The Keychain item belongs to the Muse CLI, so the first read raises a macOS prompt that
-    needs Always Allow once. A pending prompt would block `security`, hence the timeout.
+    The CLI reads its own Keychain item. Reading that item with `security` instead raised a
+    macOS password prompt again and again: an Always Allow grant did not outlast the CLI's
+    next token refresh.
     """
     try:
-        t = ((json.load(open(MUSE_AUTH)).get("providers") or {}).get("meta") or {}).get("access_token")
-        if t:
-            return t, None
-    except Exception:
-        pass
-    try:
-        r = subprocess.run(["security", "find-generic-password", "-s", "ai.meta.dev.credentials",
-                            "-a", "meta", "-w"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([MUSE_BIN, "usage", "--json"], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "MUSE_NO_AUTO_UPDATE": "1"})
     except subprocess.TimeoutExpired:
-        return None, "keychain_prompt"
-    if r.returncode:
-        return None, "keychain_denied" if r.returncode == 128 else "no_credentials"
-    raw = r.stdout.strip()
-
-    def find(o):
-        if isinstance(o, str):
-            return o if o.startswith("dca:") else None
-        for v in (o.values() if isinstance(o, dict) else o if isinstance(o, list) else ()):
-            f = find(v)
-            if f:
-                return f
-        return None
+        return None, "cli_timeout"
+    except OSError:
+        return None, "no_cli"
     try:
-        tok = find(json.loads(raw))
+        d = json.loads(r.stdout)
     except ValueError:
-        tok = find(raw)
-    return (tok, None) if tok else (None, "no_device_token")
+        return None, "cli_exit_%s" % r.returncode
+    return (d, None) if isinstance(d, dict) else (None, "cli_bad_shape")
 
 
 def _muse_iso(v):
@@ -608,40 +592,37 @@ def _muse_last_good(error):
 
 
 def fetch_muse():
-    """Muse Code subscription windows from the CLI's login handshake, which costs no quota.
+    """Muse Code subscription windows from the CLI's own usage command.
 
-    The handshake also mints an inference key and returns card details; both are discarded.
-    Meta omits the usage block while no 5-hour window is active, so dev.meta.ai fills that gap.
+    Meta omits the allowance while no 5-hour window is active, so dev.meta.ai fills that gap.
     """
-    tok, err = _muse_token()
-    if not tok:
+    d, err = _muse_usage()
+    if not d:
         return _muse_last_good(err)
-    try:
-        d = json.loads(urllib.request.urlopen(urllib.request.Request(
-            MUSE_KEY_URL, data=b"{}", method="POST",
-            headers={"Authorization": "Bearer " + tok, "x-api-version": "1.0.0",
-                     "Content-Type": "application/json", "User-Agent": "ai-usage-collector"}),
-            timeout=20).read())
-    except urllib.error.HTTPError as e:
-        return _muse_last_good("auth_expired" if e.code == 401 else "http_%s" % e.code)
-    except Exception as e:
-        return _muse_last_good(type(e).__name__)
-    if d.get("is_subs_active") is not True:
-        return {"error": "no_subscription"}
-    plan = d.get("subs_tier_name")
-    u = d.get("subs_usage")
+    u = d.get("allowance")
     if u:
-        w, wk = u.get("window") or {}, u.get("weekly") or {}
-        windows = [{"label": "5-hour", "percent": w.get("used_percent"),
-                    "resets_at": _muse_iso(w.get("resets_at"))},
-                   {"label": "weekly", "percent": wk.get("used_percent"),
-                    "resets_at": _muse_iso(wk.get("resets_at"))}]
+        def window(p):
+            p = p or {}
+            return (p.get("usedPercent", p.get("used_percent")),
+                    _muse_iso(p.get("resetsAtMs", p.get("resets_at_ms"))))
+        (w_pct, w_reset), (wk_pct, wk_reset) = window(u.get("window")), window(u.get("weekly"))
+        if w_pct is None and wk_pct is None:
+            return _muse_last_good("cli_bad_shape")
+        plan = u.get("tier")
+        windows = [{"label": "5-hour", "percent": w_pct, "resets_at": w_reset},
+                   {"label": "weekly", "percent": wk_pct, "resets_at": wk_reset}]
         source = "login"
-    else:
+    elif d.get("reason") == "server_sent_no_usage":
+        try:
+            plan = json.load(open(MUSE_CACHE)).get("plan")
+        except Exception:
+            plan = None
         windows, err = _muse_web(plan)
         if not windows:
             return _muse_last_good("idle_" + err)
         source = "web"
+    else:
+        return _muse_last_good(str(d.get("reason") or "no_allowance"))
     out = {"ok": True, "plan": plan, "source": source, "windows": windows}
     try:
         json.dump({"at": int(time.time()), **out}, open(MUSE_CACHE, "w"))
