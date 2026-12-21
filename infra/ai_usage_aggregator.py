@@ -38,7 +38,6 @@ OAUTH_TOKEN_URLS = [
 ]
 CLIENT_ID       = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 STATE  = os.path.join(BASE, "usage.json")
-BACKUP = os.path.join(BASE, "keychain-backup.json")
 # Claude Code on this box stores its OAuth blob in a file, not the login keychain
 # (verified 2026-09-09: no "Claude Code-credentials" item exists here at all, which
 # kc_read reported as "keychain_denied" because it swallowed every exception alike).
@@ -148,14 +147,6 @@ def kc_write(blob, acct):
     except Exception:
         return False
 
-def backup_once(blob):
-    if not os.path.exists(BACKUP):
-        try:
-            json.dump({"backed_up_at": int(time.time()), "blob": blob}, open(BACKUP, "w"))
-            os.chmod(BACKUP, 0o600)
-        except Exception:
-            pass
-
 def oauth_refresh(rt):
     body = json.dumps({"grant_type": "refresh_token", "refresh_token": rt,
                        "client_id": CLIENT_ID}).encode()
@@ -183,7 +174,6 @@ def get_access_token(force=False):
     blob = kc_read()
     if not blob:
         return None, "no_credentials"
-    backup_once(blob)
     o = blob.get("claudeAiOauth", blob)
     now = time.time() * 1000
     _diag["now"] = int(now); _diag["expiresAt"] = o.get("expiresAt")

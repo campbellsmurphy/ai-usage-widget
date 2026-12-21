@@ -49,7 +49,7 @@ class KcReadTest(unittest.TestCase):
         """get_access_token must still say signed_out, not no_credentials."""
         blob = self._run(BLANKED, DEAD_AT_ONLY)
         self.assertEqual(blob, BLANKED)
-        with patch.object(agg, "kc_read", return_value=blob), patch.object(agg, "backup_once"):
+        with patch.object(agg, "kc_read", return_value=blob):
             self.assertEqual(agg.get_access_token(), (None, "signed_out"))
 
     def test_live_access_token_without_refresh_token_counts_as_usable(self):
