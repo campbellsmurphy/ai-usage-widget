@@ -133,14 +133,19 @@ AG_DAEMON_DIR = os.path.expanduser("~/.gemini/antigravity/daemon")
 
 def _antigravity_daemon(pid):
     """Antigravity 2.34 no longer passes --csrf_token; it writes one hub_<port>.json per
-    launch and leaves the old ones behind, so match on the live pid."""
+    launch and leaves the old ones behind, so match on the live pid. 2.42 serves plain
+    HTTP only and writes httpsPort 0."""
     for f in glob.glob(os.path.join(AG_DAEMON_DIR, "hub_*.json")):
         try:
             d = json.load(open(f))
         except Exception:
             continue
-        if str(d.get("pid")) == str(pid) and d.get("httpsPort") and d.get("csrfToken"):
-            return str(d["httpsPort"]), d["csrfToken"]
+        if str(d.get("pid")) != str(pid) or not d.get("csrfToken"):
+            continue
+        if d.get("httpsPort"):
+            return "https://127.0.0.1:%s" % d["httpsPort"], d["csrfToken"]
+        if d.get("httpPort"):
+            return "http://127.0.0.1:%s" % d["httpPort"], d["csrfToken"]
     return None, None
 
 
@@ -159,7 +164,7 @@ def _antigravity_endpoint():
     ports = subprocess.run(["lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"],
                            capture_output=True, text=True).stdout
     p = re.findall(r"127\.0\.0\.1:(\d+)", ports)
-    return (p[0] if p else None), m.group(1)
+    return ("https://127.0.0.1:%s" % p[0] if p else None), m.group(1)
 
 
 AG_CACHE = os.path.join(STATE_DIR, "antigravity.json")
@@ -177,11 +182,10 @@ def _antigravity_last_good(error):
 
 
 def fetch_antigravity():
-    port, csrf = _antigravity_endpoint()
-    if not port:
+    base, csrf = _antigravity_endpoint()
+    if not base:
         return _antigravity_last_good("not_running")
-    url = ("https://127.0.0.1:%s/exa.language_server_pb.LanguageServerService"
-           "/RetrieveUserQuotaSummary" % port)
+    url = base + "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
     req = urllib.request.Request(url, data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json",
                                           "x-codeium-csrf-token": csrf})
@@ -328,8 +332,8 @@ def fetch_codex():
 PRICING = {
     # OpenAI standard tier, short context, verified 2026-09-06 at
     # developers.openai.com/api/docs/pricing. Cached input is 0.1x and cache writes
-    # 1.25x for these too, so the same multipliers apply. gpt-5.5 is the standard rate
-    # (its Fast-mode price is listed at exactly double).
+    # 1.25x for these too, so the same multipliers apply. gpt-5.6-sol and gpt-5.5
+    # corrected 2026-12-22 to the page's 5/30.
     "gpt-6-astra":       (10.0, 50.0),
     # gpt-6.2-astra verified 2026-11-29 at the same page: 8/40, cached input 0.40,
     # 30-minute cache write 10.00. Its cached input is 0.05x, hence the override below.
@@ -341,10 +345,10 @@ PRICING = {
     # gpt-6-sol and gpt-6-luna verified 2026-09-28 at the same page.
     "gpt-6-sol":         (2.0, 10.0),
     "gpt-6-luna":        (0.1, 0.5),
-    "gpt-5.6-sol":       (4.0, 20.0),
+    "gpt-5.6-sol":       (5.0, 30.0),
     "gpt-5.6-terra":     (2.0, 12.0),
     "gpt-5.6-luna":      (0.2, 1.2),
-    "gpt-5.5":           (6.25, 37.5),
+    "gpt-5.5":           (5.0, 30.0),
     # Gemini API paid tier, verified 2026-09-06 at ai.google.dev/gemini-api/docs/pricing.
     # 3.6/3.7/3.8 Flash share an introductory rate that doubles on 2027-01-01; cached
     # input is 0.1x here too. Gemini bills no cache-write premium (storage per hour
@@ -360,11 +364,14 @@ PRICING = {
     "claude-fable-5-2":  (8.0, 40.0),
     "claude-fable-5-1":  (10.0, 50.0),
     "claude-fable-5":    (10.0, 50.0),
+    # Opus 5.6 and Sonnet 5.6 verified 2026-12-22: same rates as 5.5, cache hits 0.05x.
+    "claude-opus-5-6":   (4.0, 20.0),
     "claude-opus-5-5":   (4.0, 20.0),
     "claude-opus-5":     (5.0, 25.0),
     "claude-opus-4-8":   (5.0, 25.0),
     "claude-opus-4-7":   (5.0, 25.0),
     "claude-opus-4-6":   (5.0, 25.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-sonnet-5":   (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
@@ -378,7 +385,9 @@ CACHE_WRITE_MULT = 1.25
 CACHE_READ_MULT = 0.1
 # Models whose cache hits are priced below the usual 0.1x of base input.
 CACHE_READ_MULT_OVERRIDE = {
+    "claude-opus-5-6":   0.05,
     "claude-opus-5-5":   0.05,
+    "claude-sonnet-5-6": 0.05,
     "claude-sonnet-5-5": 0.05,
     "gpt-6.2-astra":     0.05,
     "gpt-6.3-astra":     0.05,
@@ -480,11 +489,11 @@ def price(bymodel):
 
     if CURRENCY == "USD":
         basis = ("list API rates in USD; cache write 1.25x input (5-min TTL), "
-                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and GPT-6.2 Astra, 0.025x Fable 5.1 and 5.2)")
+                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.2 and 6.3, 0.025x Fable 5.1 and 5.2)")
     else:
         basis = ("list API rates converted at %.4f USD/%s (%s); "
                  "cache write 1.25x input (5-min TTL), cache read 0.1x "
-                 "(0.05x Opus/Sonnet 5.5 and GPT-6.2 Astra, 0.025x Fable 5.1 and 5.2)"
+                 "(0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.2 and 6.3, 0.025x Fable 5.1 and 5.2)"
                  % (fx, CURRENCY, as_of or "unknown"))
     if stale:
         basis = "STALE RATE - " + basis

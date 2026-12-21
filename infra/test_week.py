@@ -79,10 +79,10 @@ class WeekSplitTests(unittest.TestCase):
         self.assertEqual(got["unpriced"], [{"name": "claude-invented-99", "tokens": 5_000_111}])
 
     def test_a_week_of_only_unpriced_models_still_names_them(self):
-        got = collector._week_split({("a", "claude-opus-5-6"): counts(out=7)},
+        got = collector._week_split({("a", "claude-opus-9-9"): counts(out=7)},
                                     {"a": {"label": "vault"}}, self.START)
         self.assertEqual(got["by_model"], [])
-        self.assertEqual(got["unpriced"], [{"name": "claude-opus-5-6", "tokens": 7}])
+        self.assertEqual(got["unpriced"], [{"name": "claude-opus-9-9", "tokens": 7}])
 
     def test_an_empty_week_has_no_rows(self):
         got = collector._week_split({}, {}, self.START)

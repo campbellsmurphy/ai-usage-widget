@@ -32,12 +32,17 @@ class EndpointTest(unittest.TestCase):
             return collector._antigravity_endpoint()
 
     def test_token_on_the_command_line_still_wins(self):
-        self.assertEqual(self._endpoint(OLD_CMD), ("49194", "abc-123"))
+        self.assertEqual(self._endpoint(OLD_CMD), ("https://127.0.0.1:49194", "abc-123"))
 
     def test_daemon_file_of_the_live_pid_is_used_not_a_leftover(self):
         self._hub(49179, 1561, "tok-stale")
         self._hub(49195, 1078)
-        self.assertEqual(self._endpoint(NEW_CMD), ("49194", "tok-live"))
+        self.assertEqual(self._endpoint(NEW_CMD), ("https://127.0.0.1:49194", "tok-live"))
+
+    def test_http_port_is_used_when_https_is_off(self):
+        json.dump({"pid": 1078, "httpsPort": 0, "httpPort": 56136, "csrfToken": "tok-live"},
+                  open(os.path.join(self.dir, "hub_56136.json"), "w"))
+        self.assertEqual(self._endpoint(NEW_CMD), ("http://127.0.0.1:56136", "tok-live"))
 
     def test_no_file_for_the_live_pid_reads_as_no_endpoint(self):
         self._hub(49179, 1561, "tok-stale")

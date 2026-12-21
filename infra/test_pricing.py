@@ -46,6 +46,8 @@ class PricingTests(unittest.TestCase):
         counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
                   "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         for model, expected in (("claude-opus-5-5", 24.0), ("claude-sonnet-5-5", 12.0),
+                                ("claude-opus-5-6", 24.0), ("claude-sonnet-5-6", 12.0),
+                                ("gpt-5.6-sol", 35.0), ("gpt-5.5", 35.0),
                                 ("claude-haiku-5-5", 0.6), ("claude-fable-5-2", 48.0),
                                 ("gpt-6.2-astra", 48.0), ("gpt-6.3-astra", 48.0),
                                 ("gpt-6.2-sol", 12.0)):
@@ -61,6 +63,8 @@ class PricingTests(unittest.TestCase):
                   "cache_creation_input_tokens": 0,
                   "cache_read_input_tokens": 1_000_000}
         for model, expected in (("claude-opus-5-5", 0.2),      # 0.05x of 4.00
+                                ("claude-opus-5-6", 0.2),      # 0.05x of 4.00
+                                ("claude-sonnet-5-6", 0.1),    # 0.05x of 2.00
                                 ("claude-sonnet-5-5", 0.1),    # 0.05x of 2.00
                                 ("claude-fable-5-1", 0.25),    # 0.025x of 10.00
                                 ("claude-fable-5-2", 0.2),     # 0.025x of 8.00
@@ -92,7 +96,7 @@ class PricingTests(unittest.TestCase):
     def test_a_new_version_does_not_borrow_its_predecessors_row(self, _fx_rate):
         counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
                   "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
-        models = ["claude-fable-5-3", "claude-opus-5-6", "claude-sonnet-5-5-1"]
+        models = ["claude-fable-5-3", "claude-opus-5-7", "claude-sonnet-5-5-1"]
         with redirect_stderr(io.StringIO()) as stderr:
             result = collector.price({model: counts for model in models})
         self.assertEqual(result["unpriced"], models)
