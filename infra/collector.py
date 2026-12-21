@@ -123,9 +123,14 @@ def _claude_limit_reset(tok):
     grants = [g for g in c.get("grants") or [] if (g.get("resets_left") or 0) > 0]
     if not grants:
         return {"left": 0}
-    g = min(grants, key=lambda g: g.get("ends_at") or "9")
+    grants.sort(key=lambda g: g.get("ends_at") or "9")
+    g = grants[0]
+    # Each grant has its own expiry and scope: a Fable-only reset good until March must not
+    # look as if it lapses with a full reset that ends this week.
     return {"left": sum(x["resets_left"] for x in grants), "label": g.get("label"),
-            "expires_at": g.get("ends_at"), "usable_now": bool(g.get("usable_now"))}
+            "expires_at": g.get("ends_at"), "usable_now": bool(g.get("usable_now")),
+            "grants": [{"left": x["resets_left"], "expires_at": x.get("ends_at"),
+                        "all_models": "seven_day" in (x.get("clears") or [])} for x in grants]}
 
 
 AG_DAEMON_DIR = os.path.expanduser("~/.gemini/antigravity/daemon")
@@ -146,15 +151,17 @@ def _antigravity_daemon(pid):
             return "https://127.0.0.1:%s" % d["httpsPort"], d["csrfToken"]
         if d.get("httpPort"):
             return "http://127.0.0.1:%s" % d["httpPort"], d["csrfToken"]
-    return None, None
+    return None, "no_endpoint"
 
 
 def _antigravity_endpoint():
-    """The language server picks a fresh port and CSRF token on every launch."""
+    """(base url, csrf token), or (None, reason). The language server picks a fresh port
+    and token on every launch, and Antigravity updates keep moving where it says so: that
+    is `no_endpoint`, a collector fault, not `not_running`."""
     pid = subprocess.run(["pgrep", "-f", "language_server --standalone"],
                          capture_output=True, text=True).stdout.split()
     if not pid:
-        return None, None
+        return None, "not_running"
     pid = pid[0]
     cmd = subprocess.run(["ps", "-p", pid, "-o", "command="],
                          capture_output=True, text=True).stdout
@@ -164,7 +171,7 @@ def _antigravity_endpoint():
     ports = subprocess.run(["lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"],
                            capture_output=True, text=True).stdout
     p = re.findall(r"127\.0\.0\.1:(\d+)", ports)
-    return ("https://127.0.0.1:%s" % p[0] if p else None), m.group(1)
+    return ("https://127.0.0.1:%s" % p[0], m.group(1)) if p else (None, "no_endpoint")
 
 
 AG_CACHE = os.path.join(STATE_DIR, "antigravity.json")
@@ -184,7 +191,7 @@ def _antigravity_last_good(error):
 def fetch_antigravity():
     base, csrf = _antigravity_endpoint()
     if not base:
-        return _antigravity_last_good("not_running")
+        return _antigravity_last_good(csrf)
     url = base + "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
     req = urllib.request.Request(url, data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json",
@@ -326,8 +333,8 @@ def fetch_codex():
     return out
 
 
-# USD per million tokens, list price. Cache write is 1.25x input (5-minute TTL,
-# the default Claude Code uses); cache read is 0.1x input except where
+# USD per million tokens, list price. Cache write is 1.25x input for a 5-minute entry
+# and 2x for a 1-hour one; cache read is 0.1x input except where
 # CACHE_READ_MULT_OVERRIDE says otherwise.
 PRICING = {
     # OpenAI standard tier, short context, verified 2026-09-06 at
@@ -342,6 +349,8 @@ PRICING = {
     # 2/10, cached input 0.40 and 0.10 (0.05x, overrides below).
     "gpt-6.3-astra":     (8.0, 40.0),
     "gpt-6.2-sol":       (2.0, 10.0),
+    # gpt-6.1-sol verified 2026-12-22 at the same page: 2/10, cached input 0.10.
+    "gpt-6.1-sol":       (2.0, 10.0),
     # gpt-6-sol and gpt-6-luna verified 2026-09-28 at the same page.
     "gpt-6-sol":         (2.0, 10.0),
     "gpt-6-luna":        (0.1, 0.5),
@@ -381,7 +390,8 @@ PRICING = {
     "claude-haiku-5-5":  (0.10, 0.50),
     "claude-haiku-4-5":  (1.0, 5.0),
 }
-CACHE_WRITE_MULT = 1.25
+CACHE_WRITE_MULT = 1.25       # 5-minute writes
+CACHE_WRITE_1H_MULT = 2.0     # 1-hour writes, which are most of Claude Code's
 CACHE_READ_MULT = 0.1
 # Models whose cache hits are priced below the usual 0.1x of base input.
 CACHE_READ_MULT_OVERRIDE = {
@@ -392,6 +402,7 @@ CACHE_READ_MULT_OVERRIDE = {
     "gpt-6.2-astra":     0.05,
     "gpt-6.3-astra":     0.05,
     "gpt-6.2-sol":       0.05,
+    "gpt-6.1-sol":       0.05,
     "claude-fable-5-2":  0.025,
     "claude-fable-5-1":  0.025,
     "claude-mythos-5-1": 0.025,
@@ -445,6 +456,9 @@ def _lookup(table, model):
     return table.get(base)
 
 
+CACHE_1H = "cache_creation_1h_input_tokens"
+
+
 def _usd_parts(model, c):
     """USD at list rates for one model's token counter, split by type. None if unpriced."""
     base = _lookup(PRICING, model)
@@ -452,10 +466,12 @@ def _usd_parts(model, c):
         return None
     inp, outp = base
     read_mult = _lookup(CACHE_READ_MULT_OVERRIDE, model) or CACHE_READ_MULT
+    hour = c.get(CACHE_1H, 0)     # a subset of cache_creation_input_tokens
     return {
         "input": c["input_tokens"] / 1e6 * inp,
         "output": c["output_tokens"] / 1e6 * outp,
-        "cache_write": c["cache_creation_input_tokens"] / 1e6 * inp * CACHE_WRITE_MULT,
+        "cache_write": ((c["cache_creation_input_tokens"] - hour) * CACHE_WRITE_MULT
+                        + hour * CACHE_WRITE_1H_MULT) / 1e6 * inp,
         "cache_read": c["cache_read_input_tokens"] / 1e6 * inp * read_mult,
     }
 
@@ -488,12 +504,12 @@ def price(bymodel):
     rows.sort(key=lambda r: -r["cost"])
 
     if CURRENCY == "USD":
-        basis = ("list API rates in USD; cache write 1.25x input (5-min TTL), "
-                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.2 and 6.3, 0.025x Fable 5.1 and 5.2)")
+        basis = ("list API rates in USD; cache write 1.25x input (5-minute) or 2x (1-hour), "
+                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, 0.025x Fable 5.1 and 5.2)")
     else:
         basis = ("list API rates converted at %.4f USD/%s (%s); "
-                 "cache write 1.25x input (5-min TTL), cache read 0.1x "
-                 "(0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.2 and 6.3, 0.025x Fable 5.1 and 5.2)"
+                 "cache write 1.25x input (5-minute) or 2x (1-hour), cache read 0.1x "
+                 "(0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, 0.025x Fable 5.1 and 5.2)"
                  % (fx, CURRENCY, as_of or "unknown"))
     if stale:
         basis = "STALE RATE - " + basis
@@ -811,6 +827,7 @@ def fetch_tokens():
                         if mid in seen:
                             continue
                         seen.add(mid)
+                    hour = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
                     day = (d.get("timestamp") or "")[:10]
                     for k in keys:
                         v = u.get(k, 0) or 0
@@ -825,11 +842,13 @@ def fetch_tokens():
                         models[m["model"]] += 1
                         for k in keys:
                             bymodel[m["model"]][k] += u.get(k, 0) or 0
+                        bymodel[m["model"]][CACHE_1H] += hour
                         if wk_start and (d.get("timestamp") or "") >= wk_start:
                             sid = d.get("sessionId") or fn[:-6]
                             info.setdefault(sid, {}).setdefault("label", label)
                             for k in keys:
                                 week[(sid, m["model"])][k] += u.get(k, 0) or 0
+                            week[(sid, m["model"])][CACHE_1H] += hour
                     msgs += 1
             except Exception:
                 pass
@@ -877,7 +896,12 @@ def _codex_session_totals(path):
     turn_context seen, which is what the CLI was actually configured with."""
     day = os.path.basename(path)[8:18]     # rollout-YYYY-MM-DD...
     model, usage, turns, cwd = None, None, 0, None
-    with open(path, "r", errors="replace") as fh:
+    if path.endswith(".zst"):
+        from compression import zstd      # python 3.14+; older fallbacks keep the index
+        opener = zstd.open
+    else:
+        opener = open
+    with opener(path, "rt", errors="replace") as fh:
         for line in fh:
             if cwd is None and '"session_meta"' in line:
                 m = re.search(r'"cwd":"([^"]+)"', line)
@@ -900,9 +924,10 @@ def _codex_session_totals(path):
 def fetch_codex_tokens():
     """Lifetime + daily Codex CLI token usage from ~/.codex/sessions.
 
-    The corpus is several GB, so unlike the Claude scan this keeps a per-file index
-    (size + mtime) and only re-reads files that changed. Same output shape as
-    `tokens`, minus cost."""
+    The corpus is 20 GB, so unlike the Claude scan this keeps a per-file index
+    (size + mtime) and only re-reads files that changed. Codex compresses a rollout to
+    .jsonl.zst once it goes idle, so entries are keyed by the uncompressed name, and an
+    entry outlives its file: a pruned log is still usage that happened."""
     try:
         cached = json.load(open(CODEX_TOKEN_CACHE))
         if time.time() - cached.get("at", 0) < TOKEN_TTL:
@@ -915,18 +940,18 @@ def fetch_codex_tokens():
         index = {}
 
     import collections
-    live = {}
     for root, _dirs, files in os.walk(CODEX_SESSIONS):
         for fn in files:
-            if not fn.endswith(".jsonl"):
+            if not fn.endswith((".jsonl", ".jsonl.zst")):
                 continue
             p = os.path.join(root, fn)
+            name = p.removesuffix(".zst")
             try:
                 st = os.stat(p)
             except OSError:
                 continue
             key = "v2:%d:%d" % (st.st_size, int(st.st_mtime))
-            ent = index.get(p)
+            ent = index.get(name)
             if not ent or ent.get("key") != key:
                 try:
                     day, model, usage, turns, cwd = _codex_session_totals(p)
@@ -934,8 +959,7 @@ def fetch_codex_tokens():
                     continue
                 ent = {"key": key, "day": day, "model": model, "usage": usage, "turns": turns,
                        "cwd": cwd}
-            live[p] = ent
-    index = live
+                index[name] = ent
     try:
         json.dump(index, open(CODEX_TOKEN_INDEX, "w"))
     except Exception:
@@ -1231,7 +1255,8 @@ def _agy_conversation_totals(path):
 
 
 def fetch_agy_tokens():
-    """Lifetime + daily agy / Antigravity token usage. Per-file index like Codex."""
+    """Lifetime + daily agy / Antigravity token usage. Per-file index like Codex, and like
+    it an entry outlives its file."""
     try:
         cached = json.load(open(AGY_TOKEN_CACHE))
         if time.time() - cached.get("at", 0) < TOKEN_TTL:
@@ -1243,7 +1268,6 @@ def fetch_agy_tokens():
     except Exception:
         index = {}
     import collections
-    live = {}
     for d in AGY_CONVERSATION_DIRS:
         for fn in (os.listdir(d) if os.path.isdir(d) else []):
             if not fn.endswith(".db"):
@@ -1259,11 +1283,9 @@ def fetch_agy_tokens():
             ent = index.get(p)
             if not ent or ent.get("key") != key:
                 try:
-                    ent = {"key": key, **_agy_conversation_totals(p)}
+                    index[p] = {"key": key, **_agy_conversation_totals(p)}
                 except Exception:
                     continue
-            live[p] = ent
-    index = live
     try:
         json.dump(index, open(AGY_TOKEN_INDEX, "w"))
     except Exception:

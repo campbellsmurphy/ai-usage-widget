@@ -71,6 +71,7 @@ class PricingTests(unittest.TestCase):
                                 ("gpt-6.2-astra", 0.4),        # 0.05x of 8.00
                                 ("gpt-6.3-astra", 0.4),        # 0.05x of 8.00
                                 ("gpt-6.2-sol", 0.1),          # 0.05x of 2.00
+                                ("gpt-6.1-sol", 0.1),          # 0.05x of 2.00
                                 ("gpt-6-astra", 1.0),          # 0.1x of 10.00
                                 ("claude-fable-5", 1.0),       # 0.1x of 10.00
                                 ("claude-opus-5", 0.5),        # 0.1x of 5.00
@@ -79,6 +80,15 @@ class PricingTests(unittest.TestCase):
                 result = collector.price({model: counts})
                 self.assertEqual(result["total"], expected)
                 self.assertEqual(result["by_type"]["cache_read"], expected)
+
+    @patch.object(collector, "fx_rate", return_value=(1.0, None, False))
+    def test_one_hour_cache_writes_cost_twice_input(self, _fx_rate):
+        counts = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                  "cache_creation_input_tokens": 1_000_000}
+        for hour, expected in ((0, 5.0), (1_000_000, 8.0), (500_000, 6.5)):
+            with self.subTest(hour=hour):
+                c = dict(counts, **({collector.CACHE_1H: hour} if hour else {}))
+                self.assertEqual(collector.price({"claude-opus-5-6": c})["total"], expected)
 
     @patch.object(collector, "fx_rate", return_value=(1.0, None, False))
     def test_dated_snapshot_inherits_base_and_multiplier(self, _fx_rate):

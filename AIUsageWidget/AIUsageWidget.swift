@@ -17,7 +17,9 @@ struct UsageProvider: TimelineProvider {
             let entry = await entry()
             // A failed fetch usually means the phone was off-network for a moment;
             // waiting the full 20 minutes to find out otherwise is the wrong trade.
-            let wait = entry.payload == nil ? 5 * 60 : UsageConfig.refreshInterval
+            // The disk cache answers for a dead network, so a payload alone is not success.
+            let live = entry.payload.map { $0.fromCache != true } ?? false
+            let wait = live ? UsageConfig.refreshInterval : 5 * 60
             let next = Date().addingTimeInterval(wait)
             completion(Timeline(entries: [entry], policy: .after(next)))
         }

@@ -40,6 +40,9 @@ final class UsageStore {
         case .success(let payload):
             self.payload = payload
             self.error = nil
+            // The loader answers from disk when no route does; that is not a fetch, and
+            // the widget has nothing new to pick up.
+            guard payload.fromCache != true else { return }
             self.lastFetched = Date()
             // The widget has no other way to learn the app just fetched; without this
             // it waits out its own 20-minute timeline.
@@ -208,10 +211,13 @@ struct ContentView: View {
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(UsageStyle.label)
                             Text(([r.note.prefix(1).uppercased() + r.note.dropFirst()]
-                                  + (r.expires.map { ["expires " + $0.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))] } ?? []))
+                                  + (r.expires.map { [UsageStyle.expiryText($0)] } ?? []))
                                 .joined(separator: " · "))
                                 .font(.footnote)
                                 .foregroundStyle(r.urgent ? UsageStyle.codex : UsageStyle.faint)
+                            ForEach(r.grants, id: \.self) {
+                                Text($0).font(.footnote).foregroundStyle(UsageStyle.faint)
+                            }
                         }
                         Spacer(minLength: 8)
                         Text("\(r.count)")

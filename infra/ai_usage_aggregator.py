@@ -54,7 +54,7 @@ RESET_DROP     = 8     # ...and usage has to fall with it, or it is the same win
 CONTINUITY     = 3600  # a row absent longer than this was not watched, so nothing spanning it counts
 EXPECT_MARGIN  = 3600  # only worth saying when the estimate is meaningfully before the advertised time
 REDEEM_MIN_H   = 24    # a Codex reset credit is only worth spending with at least this long left to run
-CREDIT_WARN_H  = 72    # push once when a held credit is this close to expiring
+CREDIT_WARN_H  = 72    # push once when a held credit or Claude reset is this close to expiring
 FROZEN_STATE   = os.path.join(BASE, "frozen-watch.json")
 FROZEN_ALERT_H = 2     # a row frozen this long is a real outage, not a Cloudflare burst
 FROZEN_RENOTIFY_H = 6  # keep saying so: one push at 06:33 was slept through on 2026-11-08
@@ -276,9 +276,14 @@ def _claude_limit_reset(tok):
     grants = [g for g in c.get("grants") or [] if (g.get("resets_left") or 0) > 0]
     if not grants:
         return {"left": 0}
-    g = min(grants, key=lambda g: g.get("ends_at") or "9")
+    grants.sort(key=lambda g: g.get("ends_at") or "9")
+    g = grants[0]
+    # Each grant has its own expiry and scope: a Fable-only reset good until March must not
+    # look as if it lapses with a full reset that ends this week.
     return {"left": sum(x["resets_left"] for x in grants), "label": g.get("label"),
-            "expires_at": g.get("ends_at"), "usable_now": bool(g.get("usable_now"))}
+            "expires_at": g.get("ends_at"), "usable_now": bool(g.get("usable_now")),
+            "grants": [{"left": x["resets_left"], "expires_at": x.get("ends_at"),
+                        "all_models": "seven_day" in (x.get("clears") or [])} for x in grants]}
 
 GROK_URL = "https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig"
 
@@ -499,8 +504,10 @@ def _watch_resets(out):
                     expected, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 dest[prefix + "expected_windows"] = len(hist)
     credits = _advise_reset_credit(out, st, now)
+    warned = _warn_claude_resets(out, st, now)
     try:
-        json.dump({"windows": windows, "events": events, "credits": credits},
+        json.dump({"windows": windows, "events": events, "credits": credits,
+                   "claude_resets_warned": warned},
                   open(RESET_STATE, "w"))
     except Exception:
         pass
@@ -558,6 +565,22 @@ def _advise_reset_credit(out, st, now):
               % (n, exp_txt, (expires - now) / 3600))
         warned = expires
     return {"count": n, "advice": advice, "warned_expiry": warned}
+
+
+def _warn_claude_resets(out, st, now):
+    """Push once per held Claude reset, CREDIT_WARN_H before it lapses."""
+    warned = st.get("claude_resets_warned") or []
+    for g in ((out.get("claude") or {}).get("limit_reset") or {}).get("grants") or []:
+        exp = _iso_epoch(g.get("expires_at"))
+        if not exp or not 0 < exp - now < CREDIT_WARN_H * 3600 or g["expires_at"] in warned:
+            continue
+        kind = "all-models" if g.get("all_models") else "Fable"
+        if _ntfy("Claude reset expiring",
+                 "%d unspent %s reset expires %s (%.0f h). Use it or lose it."
+                 % (g["left"], kind, datetime.datetime.fromtimestamp(exp).strftime("%a %d %b %H:%M"),
+                    (exp - now) / 3600)):
+            warned = (warned + [g["expires_at"]])[-10:]
+    return warned
 
 
 def _watch_token_expiry():

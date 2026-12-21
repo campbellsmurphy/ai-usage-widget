@@ -135,14 +135,25 @@ struct UsageWidgetView: View {
                 .frame(width: 46, alignment: .leading)
             PaceBar(percent: m.percent, pace: m.pace())
                 .frame(height: 5)
-            Text(UsageStyle.percentText(m.percent))
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(m.tier > 1 ? UsageStyle.quietColor(for: m.percent) : UsageStyle.color(for: m.percent))
+            number(m, size: 12)
                 .monospacedDigit()
-                .fixedSize()
                 .frame(minWidth: 36, alignment: .trailing)
         }
         .frame(height: 16)
+    }
+
+    /// A plan's percentage. A frozen one is amber with a clock, because an old 3% and a
+    /// live 3% are otherwise the same three pixels: Antigravity replayed one for 51 hours.
+    private func number(_ m: Meter, size: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            if m.frozen {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: size - 3, weight: .bold))
+            }
+            Text(UsageStyle.percentText(m.percent)).font(.system(size: size, weight: .bold))
+        }
+        .foregroundStyle(m.frozen ? UsageStyle.color(for: 75)
+                         : m.tier > 1 ? UsageStyle.quietColor(for: m.percent) : UsageStyle.color(for: m.percent))
+        .fixedSize()
     }
 
     /// Side plans, two to a row. Six fit; a seventh would need the medium widget.
@@ -159,10 +170,7 @@ struct UsageWidgetView: View {
                         .minimumScaleFactor(0.75)
                         .layoutPriority(1)
                     Spacer(minLength: 3)
-                    Text(UsageStyle.percentText(m.percent))
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(UsageStyle.quietColor(for: m.percent))
-                        .fixedSize()
+                    number(m, size: 11)
                 }
             }
         }

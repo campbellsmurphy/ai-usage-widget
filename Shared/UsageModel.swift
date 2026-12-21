@@ -113,9 +113,23 @@ struct ClaudeUsage: Decodable {
         var label: String?
         var expiresAt: String?
         var usableNow: Bool?
+        /// One entry per grant: they lapse months apart and do not all clear the same limit.
+        var grants: [Grant]?
+
+        struct Grant: Decodable {
+            var left: Int?
+            var expiresAt: String?
+            var allModels: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case left
+                case expiresAt = "expires_at"
+                case allModels = "all_models"
+            }
+        }
 
         enum CodingKeys: String, CodingKey {
-            case left, label
+            case left, label, grants
             case expiresAt = "expires_at"
             case usableNow = "usable_now"
         }
@@ -548,6 +562,8 @@ struct Meter: Identifiable {
     var fiveHourNote: String? = nil
     var expectedResets: Date? = nil
     var expectedWindows: Int? = nil
+    /// An old reading replayed because the source stopped answering.
+    var frozen = false
 
     var id: String { name }
     var atLimit: Bool { (percent ?? 0) >= 100 }
@@ -596,6 +612,8 @@ extension UsagePayload {
     /// Codex and Muse 5-hour windows stay in the app: on a glance surface they only
     /// ever say "fine for now".
     var meters: [Meter] {
+        // One missed collector run is noise; an hour without a reading is not.
+        func old(_ age: Int?, _ stale: Bool?) -> Bool { (age ?? 0) >= 3_600 || stale == true }
         var m: [Meter] = []
         if claude?.ok == true, let l = claude?.limits {
             if let s = l.session {
@@ -616,14 +634,16 @@ extension UsagePayload {
                            resets: g.resetsDate, length: Meter.week,
                            plan: g.window == "weekly" ? "SuperGrok" : nil))
         }
-        for (name, color, usage) in [("Codex", UsageStyle.codex, codex), ("Muse", UsageStyle.muse, muse)] {
+        for (name, color, usage, stale) in [("Codex", UsageStyle.codex, codex, codexStale),
+                                            ("Muse", UsageStyle.muse, muse, museStale)] {
             if let u = usage, u.ok == true, let w = u.headline {
                 let plan = name == "Codex" ? u.plan.map { "ChatGPT \($0.capitalized)" }
                                            : u.plan?.replacingOccurrences(of: "Muse Code ", with: "")
                 m.append(Meter(name: name, color: color, percent: w.percent,
                                resets: w.resetsDate, length: Meter.week, plan: plan,
                                fiveHour: u.windows?.first { $0.label == "5-hour" }?.percent,
-                               expectedResets: w.expectedResetsDate, expectedWindows: w.expectedWindows))
+                               expectedResets: w.expectedResetsDate, expectedWindows: w.expectedWindows,
+                               frozen: old(u.readingAge, stale)))
             }
         }
         if let ag = antigravity, ag.ok == true {
@@ -643,7 +663,8 @@ extension UsagePayload {
                                tier: name == "C+GPT" || name == "Gemini" ? 3 : 2,
                                plan: "Antigravity",
                                fiveHour: maxed ? nil : g.fiveHourUsed,
-                               fiveHourNote: maxed && g.fiveHourUsed != nil ? "5-hour n/a, weekly maxed" : nil))
+                               fiveHourNote: maxed && g.fiveHourUsed != nil ? "5-hour n/a, weekly maxed" : nil,
+                               frozen: old(ag.readingAge, antigravityStale)))
             }
         }
         // Fixed places within a tier: a glance finds Codex where it was last time.
@@ -660,6 +681,8 @@ struct BankedReset: Identifiable {
     var expires: Date?
     /// Worth spending now, not merely held.
     var urgent = false
+    /// One line per grant when several are held, in expiry order.
+    var grants: [String] = []
     var id: String { plan }
 }
 
@@ -667,9 +690,14 @@ extension UsagePayload {
     var bankedResets: [BankedReset] {
         var r: [BankedReset] = []
         if let c = claude?.limitReset, let n = c.left, n > 0 {
+            let lines = (c.grants ?? []).map { g in
+                "\(g.left ?? 1) \(g.allModels == true ? "all models" : "Fable only")"
+                    + (g.expiresAt.flatMap(UsageDate.parse).map { ", " + UsageStyle.expiryText($0) } ?? "")
+            }
             r.append(BankedReset(plan: "Claude", count: n,
                                  note: c.usableNow == false ? "not usable yet" : "usable now",
-                                 expires: c.expiresAt.flatMap(UsageDate.parse)))
+                                 expires: lines.isEmpty ? c.expiresAt.flatMap(UsageDate.parse) : nil,
+                                 grants: lines))
         }
         if let c = codex, c.ok == true, let n = c.resetCredits, n > 0 {
             let hours = c.resetCreditBackInHours.map { String(format: "%.0f h", $0) } ?? "soon"
@@ -711,6 +739,12 @@ enum UsageStyle {
     static func quietColor(for percent: Double?) -> Color {
         guard let percent, percent >= 1 else { return faint }
         return percent >= 70 ? color(for: percent) : Color(white: 0.92)
+    }
+
+    /// "expires Fri 25 Dec, 6:59 pm": the hour matters on the last day.
+    static func expiryText(_ date: Date) -> String {
+        "expires " + date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+            + ", " + date.formatted(.dateTime.hour().minute())
     }
 
     static func percentText(_ percent: Double?) -> String {

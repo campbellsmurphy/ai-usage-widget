@@ -92,7 +92,7 @@ inflate about 2.3x. The *message count* deliberately does not de-duplicate: it c
 entries, which is what Claude Code itself reports.
 
 **Cost is a counterfactual.** These are flat-rate plans; the figure is what the same tokens would
-have cost on pay-as-you-go pricing. Cache writes are billed at 1.25x input (5-minute TTL) and
+have cost on pay-as-you-go pricing. Cache writes are billed at 1.25x input (5-minute) or 2x (1-hour) and
 cache reads at 0.1x. USD list rates are converted to the currency in the collector config at a
 rate fetched live and cached daily; a stale rate is flagged in the UI rather than silently used.
 Model prices are a table at the top of `collector.py`; update it when models change.

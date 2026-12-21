@@ -46,7 +46,11 @@ class EndpointTest(unittest.TestCase):
 
     def test_no_file_for_the_live_pid_reads_as_no_endpoint(self):
         self._hub(49179, 1561, "tok-stale")
-        self.assertEqual(self._endpoint(NEW_CMD), (None, None))
+        self.assertEqual(self._endpoint(NEW_CMD), (None, "no_endpoint"))
+
+    def test_no_process_is_the_only_case_called_not_running(self):
+        with patch.object(collector.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="")):
+            self.assertEqual(collector._antigravity_endpoint(), (None, "not_running"))
 
 
 if __name__ == "__main__":
