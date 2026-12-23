@@ -145,5 +145,18 @@ class TokenExpiryTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
 
+class HungNotifierTest(unittest.TestCase):
+    """2026-12-23: curl hung before its own timer began and held _lock for 16 h."""
+    def test_a_hung_notifier_is_abandoned(self):
+        real = agg.subprocess.run
+
+        def hang(cmd, timeout=None, **kw):
+            self.assertIsNotNone(timeout)
+            self.assertLessEqual(timeout, 30)
+            return real(["sleep", "5"], timeout=0.2)
+        with patch.object(agg, "NTFY_URL", "x"), patch.object(agg.subprocess, "run", hang):
+            self.assertFalse(agg._ntfy("t", "m"))
+
+
 if __name__ == "__main__":
     unittest.main()

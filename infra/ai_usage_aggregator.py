@@ -427,7 +427,9 @@ def _ntfy(title, msg):
     if not NTFY_URL:
         return False
     try:
-        return subprocess.run([os.path.expanduser("~/.local/bin/notify"), "-g", "unlock", title, msg]).returncode == 0
+        # Runs under _lock: a hung notifier stops every read and push. curl's own -m does not cover its start-up.
+        return subprocess.run([os.path.expanduser("~/.local/bin/notify"), "-g", "unlock", title, msg],
+                              timeout=30).returncode == 0
     except Exception:
         return False
 
