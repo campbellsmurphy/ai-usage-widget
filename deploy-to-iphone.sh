@@ -92,6 +92,7 @@ echo "Device: $UDID"
 # --- build ------------------------------------------------------------------
 # -allowProvisioningUpdates lets Xcode mint the profile for the personal team.
 echo "Building..."
+set +e
 xcodebuild \
     -project AIUsage.xcodeproj \
     -scheme AIUsage \
@@ -100,7 +101,11 @@ xcodebuild \
     -derivedDataPath "$DERIVED" \
     -allowProvisioningUpdates \
     DEVELOPMENT_TEAM="$TEAM" \
-    build 2>&1 | grep -E "error:|BUILD" || true
+    build 2>&1 | grep -E "error:|BUILD"
+BUILD_RC=${PIPESTATUS[0]}
+set -e
+# An earlier build leaves $APP in place, so its existence does not mean this one succeeded.
+[ "$BUILD_RC" -eq 0 ] || { echo "Build failed, not installing." >&2; exit 1; }
 
 [ -d "$APP" ] || { echo "Build did not produce $APP" >&2; exit 1; }
 
