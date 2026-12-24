@@ -1336,7 +1336,9 @@ def _ntfy(title, msg):
     if not NTFY_URL:
         return False
     try:
-        return subprocess.run([os.path.expanduser("~/.local/bin/notify"), "-g", "warning", title, msg]).returncode == 0
+        # A hung notifier would otherwise stop every later push.
+        return subprocess.run([os.path.expanduser("~/.local/bin/notify"), "-g", "warning", title, msg],
+                              timeout=30).returncode == 0
     except Exception:
         return False
 
