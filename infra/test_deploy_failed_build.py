@@ -11,7 +11,7 @@ PHONE = {"result": {"devices": [{"identifier": "UDID1",
 
 
 def deploy(build_output, build_rc):
-    """Run the script with an app left over from an earlier build. Returns (exit code, install commands)."""
+    """Run the script with an app left over from an earlier build. Returns (exit code, install commands, output)."""
     with TemporaryDirectory() as box:
         repo, bin_dir = Path(box, "repo"), Path(box, "bin")
         Path(repo, APP).mkdir(parents=True)
@@ -27,19 +27,27 @@ def deploy(build_output, build_rc):
             stub.write_text("#!/bin/sh\n" + body)
             stub.chmod(0o755)
         env = dict(os.environ, HOME=box, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-        rc = subprocess.run(["/bin/bash", str(repo / SCRIPT.name), "TEAM123"],
-                            env=env, capture_output=True, text=True).returncode
-        return rc, calls.read_text().splitlines() if calls.exists() else []
+        run = subprocess.run(["/bin/bash", str(repo / SCRIPT.name), "TEAM123"],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return run.returncode, calls.read_text().splitlines() if calls.exists() else [], run.stdout
 
 
 class DeployFailedBuildTests(unittest.TestCase):
     def test_a_failed_build_does_not_install_the_stale_app(self):
-        rc, installs = deploy("** BUILD FAILED **", 65)
+        rc, installs, _ = deploy("** BUILD FAILED **", 65)
         self.assertEqual(installs, [])
         self.assertNotEqual(rc, 0)
 
+    def test_the_compiler_error_stays_visible(self):
+        """auto-deploy.sh picks its alert text out of these lines."""
+        for output in ("error: No Accounts: Add a new account in Accounts settings.", "no matching line"):
+            rc, installs, shown = deploy(output, 65)
+            self.assertEqual((rc, installs), (1, []))
+            self.assertIn("Build failed, not installing.", shown)
+            self.assertEqual(output in shown, "error:" in output)
+
     def test_a_good_build_installs(self):
-        rc, installs = deploy("** BUILD SUCCEEDED **", 0)
+        rc, installs, _ = deploy("** BUILD SUCCEEDED **", 0)
         self.assertEqual(installs, [f"devicectl device install app --device UDID1 {APP}"])
         self.assertEqual(rc, 0)
 
