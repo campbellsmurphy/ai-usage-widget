@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ai_usage_aggregator as agg
+import collector
 
 H = 3600.0
 FROZEN_OUT = {"claude": {"ok": True}, "stale": True}      # the 2026-11-08 payload shape
@@ -143,6 +144,23 @@ class TokenExpiryTest(unittest.TestCase):
              patch.object(agg, "_ntfy", lambda *a: self.sent.append(a) or True):
             agg._watch_token_expiry()
         self.assertEqual(self.sent, [])
+
+
+class HungNotifierTest(unittest.TestCase):
+    """2026-12-23: curl hung before its own timer began and held _lock for 16 h."""
+    def test_a_hung_notifier_is_abandoned(self):
+        real = agg.subprocess.run
+        for mod in (agg, collector):
+            timeouts = []
+
+            def hang(cmd, timeout=None, **kw):
+                timeouts.append(timeout)
+                return real(["sleep", "5"], timeout=0.2)
+            with self.subTest(mod.__name__):
+                with patch.object(mod, "NTFY_URL", "x"), patch.object(mod.subprocess, "run", hang):
+                    self.assertFalse(mod._ntfy("t", "m"))
+                # Checked out here: _ntfy swallows anything raised inside the fake.
+                self.assertEqual(timeouts, [30])
 
 
 if __name__ == "__main__":
