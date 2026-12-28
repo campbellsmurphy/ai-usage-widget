@@ -359,7 +359,7 @@ PRICING = {
     "gpt-5.6-luna":      (0.2, 1.2),
     "gpt-5.5":           (5.0, 30.0),
     # Gemini API paid tier, verified 2026-09-06 at ai.google.dev/gemini-api/docs/pricing.
-    # 3.6/3.7/3.8 Flash share an introductory rate that doubles on 2027-01-01; cached
+    # The Flash rows are the rate to 2026-12-31; PRICE_CHANGES has the next one. Cached
     # input is 0.1x here too. Gemini bills no cache-write premium (storage per hour
     # instead), and agy records no cache-write field, so that term is always zero.
     "gemini-3.8-flash":  (0.75, 3.75),
@@ -389,6 +389,15 @@ PRICING = {
     # auxiliary ones, so the up-to-100K rate is used.
     "claude-haiku-5-5":  (0.10, 0.50),
     "claude-haiku-4-5":  (1.0, 5.0),
+}
+# Published price changes: model -> (first day of the new rate, new row). Usage from that
+# day on takes the new row; earlier usage keeps its PRICING row. 3.6 and 3.8 Flash
+# re-verified 2026-12-28. 3.7 Flash has left Google's page; its change is as read there
+# on 2026-09-06.
+PRICE_CHANGES = {
+    "gemini-3.8-flash":  ("2027-01-01", (1.5, 7.5)),
+    "gemini-3.7-flash":  ("2027-01-01", (1.5, 7.5)),
+    "gemini-3.6-flash":  ("2027-01-01", (1.5, 7.5)),
 }
 CACHE_WRITE_MULT = 1.25       # 5-minute writes
 CACHE_WRITE_1H_MULT = 2.0     # 1-hour writes, which are most of Claude Code's
@@ -459,11 +468,15 @@ def _lookup(table, model):
 CACHE_1H = "cache_creation_1h_input_tokens"
 
 
-def _usd_parts(model, c):
-    """USD at list rates for one model's token counter, split by type. None if unpriced."""
+def _usd_parts(model, c, day=""):
+    """USD at list rates for one model's token counter, split by type. None if unpriced.
+    Without a day, the PRICING row applies."""
     base = _lookup(PRICING, model)
     if not base:
         return None
+    change = _lookup(PRICE_CHANGES, model)
+    if change and day >= change[0]:
+        base = change[1]
     inp, outp = base
     read_mult = _lookup(CACHE_READ_MULT_OVERRIDE, model) or CACHE_READ_MULT
     hour = c.get(CACHE_1H, 0)     # a subset of cache_creation_input_tokens
@@ -477,23 +490,28 @@ def _usd_parts(model, c):
 
 
 def price(bymodel):
-    """What this usage would have cost at list API rates, had it not been on a plan."""
+    """What this usage would have cost at list API rates, had it not been on a plan.
+    Keys are a model, or (model, day) where a dated price change can apply."""
     per_type = {"input": 0.0, "output": 0.0, "cache_write": 0.0, "cache_read": 0.0}
-    rows, unpriced = [], []
-    for model, c in bymodel.items():
-        parts = _usd_parts(model, c)
+    costs, unpriced = {}, {}
+    for key, c in bymodel.items():
+        model, day = key if isinstance(key, tuple) else (key, "")
+        parts = _usd_parts(model, c, day)
         if not parts:
-            unpriced.append(model)
-            print("WARNING: Unpriced model %s (%d tokens)" % (model, sum(
+            unpriced[model] = unpriced.get(model, 0) + sum(
                 c.get(k, 0) for k in ("input_tokens", "output_tokens",
-                                     "cache_creation_input_tokens", "cache_read_input_tokens"))),
-                  file=sys.stderr)
+                                     "cache_creation_input_tokens", "cache_read_input_tokens"))
             continue
+        row = costs.setdefault(model, dict.fromkeys(per_type, 0.0))
         for k, v in parts.items():
             per_type[k] += v
-        rows.append({"model": model,
-                     "cost": round(sum(parts.values()), 2),
-                     "by_type": {k: round(v, 2) for k, v in parts.items()}})
+            row[k] += v
+    for model, tokens in unpriced.items():
+        print("WARNING: Unpriced model %s (%d tokens)" % (model, tokens), file=sys.stderr)
+    rows = [{"model": model,
+             "cost": round(sum(parts.values()), 2),
+             "by_type": {k: round(v, 2) for k, v in parts.items()}}
+            for model, parts in costs.items()]
     fx, as_of, stale = fx_rate()
     if not fx:
         return {"error": "no_fx_rate"}
@@ -517,7 +535,7 @@ def price(bymodel):
             "total": round(sum(per_type.values()) * fx, 2),
             "by_type": {k: round(v * fx, 2) for k, v in per_type.items()},
             "by_model": rows,
-            "unpriced": unpriced,
+            "unpriced": list(unpriced),
             "fx_rate": fx,
             "fx_as_of": as_of,
             "fx_stale": stale,
@@ -1215,14 +1233,14 @@ def _varint(buf, i):
 
 
 def _agy_conversation_totals(path):
-    """Per-day and per-model token totals for one conversation SQLite file.
+    """Per-day token totals, and per-model ones within each day, for one conversation SQLite file.
 
     Each step's `metadata` blob carries, at field 9, a usage message: 1 = model code,
     2 = uncached input, 3 = output, 5 = cached input, 9 = thinking, 10 = text, with
     3 == 9 + 10 on every record checked. Field 1 of the same blob holds a Timestamp
     (sub-field 1 = epoch seconds) used for the day bucket."""
     import sqlite3, datetime
-    byday, bymodel, calls = {}, {}, 0
+    byday, bydaymodel, calls = {}, {}, 0
     db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
     try:
         rows = db.execute("select metadata from steps").fetchall()
@@ -1246,12 +1264,13 @@ def _agy_conversation_totals(path):
         calls += 1
         d = byday.setdefault(day, {"billed": 0, "msgs": 0})
         d["billed"] += inp + out; d["msgs"] += 1
-        m = bymodel.setdefault(model, {"input_tokens": 0, "output_tokens": 0,
-                                      "cache_read_input_tokens": 0,
-                                      "cache_creation_input_tokens": 0, "calls": 0})
+        m = bydaymodel.setdefault(day, {}).setdefault(model, {"input_tokens": 0, "output_tokens": 0,
+                                                              "cache_read_input_tokens": 0,
+                                                              "cache_creation_input_tokens": 0,
+                                                              "calls": 0})
         m["input_tokens"] += inp; m["output_tokens"] += out
         m["cache_read_input_tokens"] += cached; m["calls"] += 1
-    return {"byday": byday, "bymodel": bymodel, "calls": calls}
+    return {"byday": byday, "bydaymodel": bydaymodel, "calls": calls}
 
 
 def fetch_agy_tokens():
@@ -1264,7 +1283,8 @@ def fetch_agy_tokens():
     except Exception:
         pass
     try:
-        index = json.load(open(AGY_TOKEN_INDEX))
+        # v2 entries hold no per-day model split, so they are dropped and rescanned.
+        index = {p: e for p, e in json.load(open(AGY_TOKEN_INDEX)).items() if "bydaymodel" in e}
     except Exception:
         index = {}
     import collections
@@ -1279,7 +1299,7 @@ def fetch_agy_tokens():
                 continue
             # The version tag forces a rescan when AGY_MODELS gains a mapping, since
             # model names are resolved at scan time.
-            key = "v2:%d:%d" % (st.st_size, int(st.st_mtime))
+            key = "v3:%d:%d" % (st.st_size, int(st.st_mtime))
             ent = index.get(p)
             if not ent or ent.get("key") != key:
                 try:
@@ -1303,11 +1323,12 @@ def fetch_agy_tokens():
         for day, v in ent["byday"].items():
             if day:
                 byday[day]["billed"] += v["billed"]; byday[day]["msgs"] += v["msgs"]
-        for m, v in ent["bymodel"].items():
-            models[m] += v["calls"]
-            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                      "cache_creation_input_tokens"):
-                bymodel[m][k] += v[k]; tot[k] += v[k]
+        for day, per in ent["bydaymodel"].items():
+            for m, v in per.items():
+                models[m] += v["calls"]
+                for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                          "cache_creation_input_tokens"):
+                    bymodel[m, day][k] += v[k]; tot[k] += v[k]
     if not calls:
         return {"error": "no_sessions"}
     days = sorted(byday)[-TOKEN_DAYS:]

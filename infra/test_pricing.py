@@ -1,5 +1,7 @@
 import importlib.util
 import io
+import json
+import sqlite3
 from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -125,6 +127,56 @@ class PricingTests(unittest.TestCase):
                 self.assertEqual(result["total"], expected)
                 self.assertEqual(result["unpriced"], [])
                 self.assertEqual(stderr.getvalue(), "")
+
+    @patch.object(collector, "fx_rate", return_value=(1.0, None, False))
+    def test_a_dated_price_change_leaves_earlier_usage_alone(self, _fx_rate):
+        counts = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
+                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1_000_000}
+        old, new = "2026-12-31", "2027-01-01"
+        for model in ("gemini-3.6-flash-low", "gemini-3.7-flash-high", "gemini-3.8-flash"):
+            with self.subTest(model=model):
+                price = lambda *days: collector.price({(model, d): counts for d in days})
+                self.assertEqual(price(old)["by_type"],
+                                 {"input": 0.75, "output": 3.75, "cache_write": 0, "cache_read": 0.08})
+                self.assertEqual(price(new)["by_type"],
+                                 {"input": 1.5, "output": 7.5, "cache_write": 0, "cache_read": 0.15})
+                both = price(old, new)
+                self.assertEqual([r["model"] for r in both["by_model"]], [model])
+                self.assertEqual(both["by_type"]["output"], 11.25)
+        pro = {("gemini-3.1-pro-high", d): counts for d in (old, new)}
+        self.assertEqual(collector.price(pro)["by_type"]["output"], 24.0)
+
+
+class AgyIndexTests(unittest.TestCase):
+    def test_usage_is_priced_on_its_own_day_and_old_index_entries_are_rescanned(self):
+        def varint(n):
+            out = b""
+            while n > 127:
+                out += bytes([n & 127 | 128]); n >>= 7
+            return out + bytes([n])
+        def msg(fields):
+            return b"".join(varint(k << 3 | 2) + varint(len(v)) + v if isinstance(v, bytes)
+                            else varint(k << 3) + varint(v) for k, v in fields.items())
+        dec31, jan1 = 1798761599, 1798761600      # 23:59:59 and 00:00:00 UTC
+        usage = msg({1: 1318, 2: 1_000_000, 3: 1_000_000})
+        with TemporaryDirectory() as d:
+            db = str(Path(d, "c.db"))
+            con = sqlite3.connect(db)
+            con.execute("create table steps (metadata blob)")
+            con.executemany("insert into steps values (?)",
+                            [(msg({1: msg({1: t}), 9: usage}),) for t in (dec31, jan1)])
+            con.commit(); con.close()
+            index = Path(d, "index.json")
+            index.write_text(json.dumps({db: {"key": "v2:0:0", "byday": {}, "bymodel": {}, "calls": 9}}))
+            with patch.object(collector, "AGY_CONVERSATION_DIRS", [d]), \
+                 patch.object(collector, "AGY_TOKEN_INDEX", str(index)), \
+                 patch.object(collector, "AGY_TOKEN_CACHE", str(Path(d, "cache.json"))), \
+                 patch.object(collector, "fx_rate", return_value=(1.0, None, False)):
+                data = collector.fetch_agy_tokens()
+            self.assertEqual(list(json.loads(index.read_text())[db]["bydaymodel"]),
+                             ["2026-12-31", "2027-01-01"])
+        self.assertEqual(data["messages"], 2)
+        self.assertEqual(data["cost"]["total"], 13.5)
 
 
 class UnpricedWatchTests(unittest.TestCase):
