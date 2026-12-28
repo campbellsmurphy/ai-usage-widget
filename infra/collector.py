@@ -366,6 +366,11 @@ PRICING = {
     "gemini-3.7-flash":  (0.75, 3.75),
     "gemini-3.6-flash":  (0.75, 3.75),
     "gemini-3.1-pro":    (2.0, 12.0),
+    # Neon verified 2026-12-28 at the same page: 3/15, cached input 0.15 (0.05x, override
+    # below). Argon is withdrawn; its introductory 2/10 ended 2026-11-30 (Gemini API
+    # changelog), so PRICE_CHANGES has its 4/20, cached input 0.20.
+    "gemini-4-neon":     (3.0, 15.0),
+    "gemini-4-argon":    (2.0, 10.0),
     # Claude rows verified 2026-11-08 at platform.claude.com/docs/en/about-claude/pricing.
     # Every version needs its own row: _lookup will not lend claude-opus-5's row to
     # claude-opus-5-5.
@@ -395,6 +400,7 @@ PRICING = {
 # re-verified 2026-12-28. 3.7 Flash has left Google's page; its change is as read there
 # on 2026-09-06.
 PRICE_CHANGES = {
+    "gemini-4-argon":    ("2026-12-01", (4.0, 20.0)),
     "gemini-3.8-flash":  ("2027-01-01", (1.5, 7.5)),
     "gemini-3.7-flash":  ("2027-01-01", (1.5, 7.5)),
     "gemini-3.6-flash":  ("2027-01-01", (1.5, 7.5)),
@@ -408,6 +414,8 @@ CACHE_READ_MULT_OVERRIDE = {
     "claude-opus-5-5":   0.05,
     "claude-sonnet-5-6": 0.05,
     "claude-sonnet-5-5": 0.05,
+    "gemini-4-neon":     0.05,
+    "gemini-4-argon":    0.05,
     "gpt-6.2-astra":     0.05,
     "gpt-6.3-astra":     0.05,
     "gpt-6.2-sol":       0.05,
@@ -523,11 +531,11 @@ def price(bymodel):
 
     if CURRENCY == "USD":
         basis = ("list API rates in USD; cache write 1.25x input (5-minute) or 2x (1-hour), "
-                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, 0.025x Fable 5.1 and 5.2)")
+                 "cache read 0.1x (0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, Gemini 4, 0.025x Fable 5.1 and 5.2)")
     else:
         basis = ("list API rates converted at %.4f USD/%s (%s); "
                  "cache write 1.25x input (5-minute) or 2x (1-hour), cache read 0.1x "
-                 "(0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, 0.025x Fable 5.1 and 5.2)"
+                 "(0.05x Opus/Sonnet 5.5 and 5.6, GPT-6.1 to 6.3, Gemini 4, 0.025x Fable 5.1 and 5.2)"
                  % (fx, CURRENCY, as_of or "unknown"))
     if stale:
         basis = "STALE RATE - " + basis
@@ -1149,6 +1157,11 @@ AGY_MODELS = {1318: "gemini-3.8-flash-high", 1319: "gemini-3.8-flash-medium",
               1016: "gemini-3.1-pro-high", 1036: "gemini-3.1-pro-low",
               1035: "claude-sonnet-4-6", 1026: "claude-opus-4-6-thinking",
               342: "gpt-oss-120b-medium",
+              # Neon codes established the same way, 2026-12-28.
+              1532: "gemini-4-neon-high", 1533: "gemini-4-neon-medium",
+              1534: "gemini-4-neon-low", 1535: "gemini-4-neon-xhigh",
+              # Read from the model name stored in every conversation that has the code.
+              1417: "gemini-4-argon-high", 1402: "claude-opus-5-5-high",
               # One IDE call on 2026-06-27 on a Gemini-family model (family code 24)
               # that the CLI no longer offers, so it cannot be test-mapped.
               1050: "gemini-retired-code-1050"}
@@ -1283,10 +1296,13 @@ def fetch_agy_tokens():
     except Exception:
         pass
     try:
-        # v2 entries hold no per-day model split, so they are dropped and rescanned.
-        index = {p: e for p, e in json.load(open(AGY_TOKEN_INDEX)).items() if "bydaymodel" in e}
+        index = json.load(open(AGY_TOKEN_INDEX))
     except Exception:
         index = {}
+    # A v2 entry whose file is gone cannot be rescanned: keep its totals, undated.
+    for ent in index.values():
+        if "bydaymodel" not in ent:
+            ent["bydaymodel"] = {"": ent.pop("bymodel")}
     import collections
     for d in AGY_CONVERSATION_DIRS:
         for fn in (os.listdir(d) if os.path.isdir(d) else []):
@@ -1299,7 +1315,7 @@ def fetch_agy_tokens():
                 continue
             # The version tag forces a rescan when AGY_MODELS gains a mapping, since
             # model names are resolved at scan time.
-            key = "v3:%d:%d" % (st.st_size, int(st.st_mtime))
+            key = "v4:%d:%d" % (st.st_size, int(st.st_mtime))
             ent = index.get(p)
             if not ent or ent.get("key") != key:
                 try:

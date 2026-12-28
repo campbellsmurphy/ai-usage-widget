@@ -52,7 +52,8 @@ class PricingTests(unittest.TestCase):
                                 ("gpt-5.6-sol", 35.0), ("gpt-5.5", 35.0),
                                 ("claude-haiku-5-5", 0.6), ("claude-fable-5-2", 48.0),
                                 ("gpt-6.2-astra", 48.0), ("gpt-6.3-astra", 48.0),
-                                ("gpt-6.2-sol", 12.0)):
+                                ("gpt-6.2-sol", 12.0), ("gemini-4-neon-high", 18.0),
+                                ("gemini-4-argon-high", 12.0)):
             with self.subTest(model=model), redirect_stderr(io.StringIO()) as stderr:
                 result = collector.price({model: counts})
                 self.assertEqual(result["total"], expected)
@@ -74,6 +75,7 @@ class PricingTests(unittest.TestCase):
                                 ("gpt-6.3-astra", 0.4),        # 0.05x of 8.00
                                 ("gpt-6.2-sol", 0.1),          # 0.05x of 2.00
                                 ("gpt-6.1-sol", 0.1),          # 0.05x of 2.00
+                                ("gemini-4-neon-xhigh", 0.15), # 0.05x of 3.00
                                 ("gpt-6-astra", 1.0),          # 0.1x of 10.00
                                 ("claude-fable-5", 1.0),       # 0.1x of 10.00
                                 ("claude-opus-5", 0.5),        # 0.1x of 5.00
@@ -148,7 +150,7 @@ class PricingTests(unittest.TestCase):
 
 
 class AgyIndexTests(unittest.TestCase):
-    def test_usage_is_priced_on_its_own_day_and_old_index_entries_are_rescanned(self):
+    def test_usage_is_priced_on_its_own_day_and_old_index_entries_survive(self):
         def varint(n):
             out = b""
             while n > 127:
@@ -167,7 +169,10 @@ class AgyIndexTests(unittest.TestCase):
                             [(msg({1: msg({1: t}), 9: usage}),) for t in (dec31, jan1)])
             con.commit(); con.close()
             index = Path(d, "index.json")
-            index.write_text(json.dumps({db: {"key": "v2:0:0", "byday": {}, "bymodel": {}, "calls": 9}}))
+            v2 = {"key": "v2:0:0", "byday": {}, "calls": 1, "bymodel": {"gemini-3.8-flash-high": {
+                "input_tokens": 1_000_000, "output_tokens": 0, "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0, "calls": 1}}}
+            index.write_text(json.dumps({db: v2, str(Path(d, "deleted.db")): v2}))
             with patch.object(collector, "AGY_CONVERSATION_DIRS", [d]), \
                  patch.object(collector, "AGY_TOKEN_INDEX", str(index)), \
                  patch.object(collector, "AGY_TOKEN_CACHE", str(Path(d, "cache.json"))), \
@@ -175,8 +180,8 @@ class AgyIndexTests(unittest.TestCase):
                 data = collector.fetch_agy_tokens()
             self.assertEqual(list(json.loads(index.read_text())[db]["bydaymodel"]),
                              ["2026-12-31", "2027-01-01"])
-        self.assertEqual(data["messages"], 2)
-        self.assertEqual(data["cost"]["total"], 13.5)
+        self.assertEqual(data["messages"], 3)
+        self.assertEqual(data["cost"]["total"], 14.25)      # 4.50 + 9.00, and 0.75 undated
 
 
 class UnpricedWatchTests(unittest.TestCase):
